@@ -399,7 +399,7 @@ func (b localAPIBackend) resolveIssue(ref string) (repo string, number int, err 
 	case 1:
 		return repos[0], n, nil
 	case 0:
-		return "", 0, localapi.Errorf(localapi.CodeNotFound, "the daemon has no cached items yet; use owner/repo#N")
+		return "", 0, localapi.Errorf(localapi.CodeNotFound, "the daemon has no cached items yet%s; use owner/repo#N", notYetPolledHint(b.e.now(), b.e.health.snapshot().NextPollDueAt))
 	default:
 		return "", 0, localapi.Errorf(localapi.CodeAmbiguous, "the daemon has issues in %d repos (%s); use owner/repo#N", len(repos), strings.Join(repos, ", "))
 	}
@@ -450,7 +450,7 @@ func (b localAPIBackend) Status(p localapi.StatusParams) (*localapi.StatusResult
 	}
 	snap, ok := b.e.store.Peek(repo, number)
 	if !ok {
-		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is not in the daemon's cache (the daemon does not fetch from GitHub to answer)", issueRef(repo, number))
+		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is not in the daemon's cache (the daemon does not fetch from GitHub to answer)%s", issueRef(repo, number), notYetPolledHint(b.e.now(), b.e.health.snapshot().NextPollDueAt))
 	}
 	st := snap.State()
 	now := b.e.now()

@@ -3189,6 +3189,8 @@ Use `feedback_bots` for a bot that only *comments*. Declaring such a bot under `
 
 **Upgrading.** If you relied on an undeclared bot's comment as feedback (for example a bot summary comment that lists findings), add that bot to `feedback_bots` or `expected_reviewers`. A bot is anything whose login ends in `[bot]` or `-bot`, plus a few known bot accounts. Known service notices (quota and rate-limit banners) from an opted-in bot are still ignored.
 
+**Pruefer size notices.** When a PR's diff is over Pruefer's `max_diff_bytes` (or GitHub will not render it), Pruefer posts a notice on each push saying it could not review, or only partly reviewed, the change. That notice asks for no action, so even when Pruefer is an expected reviewer Fabrik ignores it: it starts no worker, spends no review cycle and holds no gate. The match is strict: only a comment from an opted-in bot whose last line is exactly Pruefer's `<!-- pruefer:diff-too-large:<sha> -->` marker is ignored. Reviews with findings and ordinary comments from the same bot are acted on as before.
+
 ### CI Gate and CI-Fix Workflow
 
 When a stage has `wait_for_ci: true` set, Fabrik gates auto-advance (and auto-merge for Validate+yolo) on CI checks passing on the PR head. If checks fail, Fabrik re-invokes the stage agent with a structured failure report so it can fix the regression and push again. **Re-invocation is unconditional** — it fires for any issue with `wait_for_ci: true` and a failing CI check, regardless of whether auto-advance is active.

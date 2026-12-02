@@ -382,7 +382,8 @@ func TestOverseerPromote_LegacyInstallUnknownColumnRefused(t *testing.T) {
 
 func TestOverseerPromote_UnmanagedAndMissingIssue(t *testing.T) {
 	client := &mockGitHubClient{}
-	_, _, act := overseerEngine(t, client, ovItem{number: 7, status: "Backlog", pr: true})
+	eng, _, act := overseerEngine(t, client, ovItem{number: 7, status: "Backlog", pr: true})
+	eng.SetOverseerLiveLookupDisabledForTest(true) // the strict not_found text (#2644 covers the live path)
 	for _, issue := range []string{"99", "owner/repo#99", "7", "garbage"} {
 		_, err := act.Promote(localapi.PromoteParams{Subscriber: "s", Issue: issue, To: "Specify"})
 		var pe *localapi.Error
@@ -571,7 +572,8 @@ func TestOverseerSetAutonomy(t *testing.T) {
 
 func TestOverseerSetAutonomy_BadModeAndRefusals(t *testing.T) {
 	client := &mockGitHubClient{}
-	_, _, act := overseerEngine(t, client, ovItem{number: 5, status: "Implement"}, ovItem{number: 6, status: "Done", closed: true})
+	eng, _, act := overseerEngine(t, client, ovItem{number: 5, status: "Implement"}, ovItem{number: 6, status: "Done", closed: true})
+	eng.SetOverseerLiveLookupDisabledForTest(true) // the strict not_found text (#2644 covers the live path)
 	_, err := act.SetAutonomy(localapi.SetAutonomyParams{Subscriber: "s", Issue: "5", Mode: "turbo"})
 	var pe *localapi.Error
 	if !errors.As(err, &pe) || pe.Code != localapi.CodeBadRequest {
@@ -1018,7 +1020,7 @@ func TestOverseerNoPauseLiftOrFreeFormCommentSurface(t *testing.T) {
 	for _, file := range []struct {
 		name     string
 		comments int
-	}{{"overseer_actions.go", 1}, {"overseer_advance.go", 0}, {"overseer_park.go", 0}, {"overseer_blockedby.go", 0}} {
+	}{{"overseer_actions.go", 1}, {"overseer_advance.go", 0}, {"overseer_park.go", 0}, {"overseer_blockedby.go", 0}, {"overseer_lookup.go", 0}} {
 		src, err := os.ReadFile(file.name)
 		if err != nil {
 			t.Fatal(err)

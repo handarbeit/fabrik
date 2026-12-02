@@ -28,11 +28,12 @@ func (e *Engine) findNewComments(item gh.ProjectItem) []gh.Comment {
 //
 // botOptedIn decides whether a bot-authored comment is feedback (#2552, ADR
 // 2552): a comment whose author is a bot login (gh.IsBotLogin) is dropped unless
-// botOptedIn(author) is true. A nil predicate opts no bot in. The drop is
+// botOptedIn(comment) is true (an opted-in bot's strict Pruefer diff-too-large
+// notice is dropped too, #2647). A nil predicate opts no bot in. The drop is
 // derived state — nothing is written for the skipped comment (R5). Every caller
 // passes Engine.botCommentOptIn so all readers agree
 // (TestBotCommentOptInAgreesAcrossReaders, TestFilterNewCommentsCallersPassTheOptIn).
-func filterNewComments(comments []gh.Comment, processed func(id string) bool, botOptedIn func(author string) bool) []gh.Comment {
+func filterNewComments(comments []gh.Comment, processed func(id string) bool, botOptedIn func(c gh.Comment) bool) []gh.Comment {
 	var newComments []gh.Comment
 	for _, c := range comments {
 		// Skip comments we've already processed

@@ -108,6 +108,13 @@ gh pr view <number> --comments
 ```
 Address valid feedback before doing your own review.
 
+An unresolved review thread or review-body finding is open regardless of the commit it was written against. A review can arrive for a head you have already moved past, and the code it describes is usually unchanged at head, so the age of the commit says nothing about whether the defect is still there. Check each such finding against the current head in your worktree (`git rev-parse HEAD`), even when the file or line it names has moved or is gone, because the defect may survive elsewhere. The engine may mark a finding with `**Written against commit:**` and the commit it was written against; that mark is a hint only, so verify against your own head. "Older than the current head" is never on its own a reason to skip a finding.
+
+- If the defect is gone at head, say so in your response, naming the commit that fixed it (if you cannot identify that commit, say so plainly and never invent one), then resolve the thread through the `resolveReviewThread` mutation. Do not post a reply with `gh pr comment` or `gh api`; your response is what the engine posts.
+- Otherwise fix it.
+
+This does not loosen the Security-Tagged Findings bar below: a security-relevant finding is resolved only with a code change or an explicit risk rationale, and "the defect is gone at head" counts as the rationale only when you state what you checked at head.
+
 ### Security-Tagged Findings
 
 When a review comment or bot finding concerns security — credential/secret exposure, injection, authn/authz gaps, permission escalation, insecure defaults, or similar — treat it as security-relevant based on what it actually describes, not on whether it uses the literal word "security."

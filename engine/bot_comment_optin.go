@@ -21,9 +21,16 @@ import (
 // and the writers agree (TestBotCommentOptInAgreesAcrossReaders). With the test
 // seam on, every bot is opted in, which restores the pre-#2552 behaviour in
 // every reader and writer at once. Config and labels only: no GitHub reads.
-func (e *Engine) botCommentOptIn(status string, number int, labels []string) func(author string) bool {
+//
+// The predicate takes the whole comment, not just the author (#2647, ADR 2647):
+// an opted-in bot's comment that is a strict Pruefer diff-too-large notice
+// (isPrueferDiffNotice) is not feedback either, so it starts no worker and
+// charges no review cycle. The rule is a pure function of (author opt-in, body)
+// and lives here so every reader and writer of the funnel inherits it; its own
+// seam is SetPrueferNoticeRuleDisabledForTest.
+func (e *Engine) botCommentOptIn(status string, number int, labels []string) func(c gh.Comment) bool {
 	if e.botCommentRuleOff.Load() {
-		return func(string) bool { return true }
+		return func(gh.Comment) bool { return true }
 	}
 	stage := e.reviewContextStage(status)
 	if stage == nil {
@@ -34,23 +41,32 @@ func (e *Engine) botCommentOptIn(status string, number int, labels []string) fun
 		names = append(names, *declared...)
 	}
 	names = append(names, stage.FeedbackBots...)
-	return func(author string) bool {
+	return func(c gh.Comment) bool {
+		matched := false
 		for _, n := range names {
-			if reviewerIdentityMatches(n, author) {
-				return true
+			if reviewerIdentityMatches(n, c.Author) {
+				matched = true
+				break
 			}
 		}
-		return false
+		if !matched {
+			return false
+		}
+		if !e.prueferNoticeRuleOff.Load() && isPrueferDiffNotice(c.Body) {
+			return false
+		}
+		return true
 	}
 }
 
 // skipsBotComment reports whether c is a bot-authored comment from a bot that is
-// not opted in, i.e. one the funnel drops. The writers that would otherwise
+// not opted in, or an opted-in bot's Pruefer diff-too-large notice (#2647), i.e.
+// one the funnel drops. The writers that would otherwise
 // react to or watermark every seen comment (markCommentsSeenByStage,
 // settleBotServiceNoticesForItem) use it so a skipped bot comment stays derived
 // state (R5): no reaction, no processed marker.
-func skipsBotComment(c gh.Comment, botOptedIn func(author string) bool) bool {
-	return gh.IsBotLogin(c.Author) && (botOptedIn == nil || !botOptedIn(c.Author))
+func skipsBotComment(c gh.Comment, botOptedIn func(c gh.Comment) bool) bool {
+	return gh.IsBotLogin(c.Author) && (botOptedIn == nil || !botOptedIn(c))
 }
 
 // SetBotCommentRuleDisabledForTest turns the bot-comment rule off on this engine:
