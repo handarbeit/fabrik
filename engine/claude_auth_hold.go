@@ -243,6 +243,13 @@ func (e *Engine) reassertClaudeAuthHold(issue int, authErr *claudeAuthFailedErro
 	now := e.now()
 	s := &e.claudeAuth
 	s.mu.Lock()
+	if !s.held {
+		// The operator cleared the hold while this probe was in flight; the probe
+		// proves the login is still unusable, so the hold is re-established.
+		s.mu.Unlock()
+		e.activateClaudeAuthHold(issue, authErr)
+		return
+	}
 	s.probeInFlight = false
 	s.nextProbeAt = now.Add(e.claudeAuthProbeInterval())
 	next := s.nextProbeAt

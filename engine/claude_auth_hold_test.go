@@ -231,3 +231,24 @@ func TestAuthHold_ConcurrentActivateClear(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A probe that fails authentication after the operator cleared the hold while it
+// was in flight must re-establish the hold rather than being dropped.
+func TestAuthHold_ProbeAuthFailureAfterClearReestablishes(t *testing.T) {
+	eng, clk := authTestEngine(t)
+	eng.observeAuthOutcome(1, authFail(), false)
+	clk.t = clk.t.Add(5 * time.Minute)
+	if admit, probe := eng.claudeAuthGate(clk.Now()); !admit || !probe {
+		t.Fatalf("probe not claimed: admit=%v probe=%v", admit, probe)
+	}
+	if !eng.clearClaudeAuthHold("operator") {
+		t.Fatal("clear reported no hold")
+	}
+	eng.observeAuthOutcome(1, authFail(), true)
+	if !eng.ClaudeAuthHeldForTest() {
+		t.Fatal("hold not re-established by the failing probe")
+	}
+	if _, ok := authWarningEntry(t); !ok {
+		t.Error("warnings-panel entry missing after re-establishing the hold")
+	}
+}
