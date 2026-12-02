@@ -240,6 +240,19 @@ func (e *Engine) handleReviewGate(pctx *phase1Ctx) bool {
 	// unbounded semaphore wait, where review state may genuinely have moved
 	// on, so it resolves fresh via the no-arg buildReviewFeedbackComments.
 	syntheticComments := e.buildReviewFeedbackCommentsFromReviews(pctx.item, resolvedReviews)
+	// #2648: under an authoritative gate, unresolved threads opened by an expected
+	// reviewer are outstanding work even when a worker already processed them. Add
+	// them to the dispatch set so the hold reinvokes (bounded by MaxReviewCycles)
+	// instead of idling. Only once the stage has completed, i.e. when the gate half ran.
+	var th threadHold
+	if pctx.hasComplete && (blocked || timedOut) {
+		if th = e.expectedReviewerThreadHold(pctx.item, pctx.stage); th.Blocked {
+			if len(th.Comments) > 0 {
+				e.logf(pctx.item.Number, "review-gate", "holding on %s — dispatching to address them\n", th.Reason)
+			}
+			syntheticComments = mergeHeldThreadComments(syntheticComments, th.Comments)
+		}
+	}
 	if len(syntheticComments) > 0 && !e.chanTest.reviewReinvokeOff.Load() {
 		// Observability (Pruefer review finding, #1375): when timedOut is also
 		// true here, checkAwaitingReviewTimeout has already removed
@@ -356,7 +369,11 @@ func (e *Engine) handleReviewGate(pctx *phase1Ctx) bool {
 		}
 	}
 	if blocked {
-		e.noteGateHold(pctx.item, gateReview, "waiting for reviewers to respond", nil)
+		holdReason := "waiting for reviewers to respond"
+		if th.Blocked {
+			holdReason = th.Reason
+		}
+		e.noteGateHold(pctx.item, gateReview, holdReason, nil)
 		// Record CooldownAt["review-blocked"] so itemMayNeedWork's expiry path
 		// re-evaluates this item every 10 × PollSeconds even when nothing bumps
 		// updatedAt. This lets Phase 1/Phase 2 review-reprompt timers fire on a

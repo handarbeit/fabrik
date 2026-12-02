@@ -303,11 +303,19 @@ func (e *Engine) checkReviewGate(board *gh.ProjectBoard, item gh.ProjectItem, st
 		} else if reviewDecision, err := e.readClient.FetchPRReviewDecision(owner, repo, prNumber); err != nil {
 			e.logf(item.Number, "warn", "checkReviewGate: FetchPRReviewDecision failed: %v\n", err)
 			authorityReason = "review verdict unreadable (fetch failed), blocking conservatively"
-		} else if satisfied, reason := e.authorityVerdict(owner, repo, item.Number, prNumber, reviewDecision, reviews, item, stage); satisfied {
+		} else if satisfied, reason := e.authorityVerdict(owner, repo, item.Number, prNumber, reviewDecision, reviews, item, stage); !satisfied {
+			authorityReason = reason
+		} else if th := e.expectedReviewerThreadHold(item, stage); th.Blocked {
+			// #2648: an unresolved, current thread opened by an expected reviewer holds
+			// the authoritative gate whether or not a worker already processed it.
+			// Surfaced as authorityReason so the bot re-prompt ladder stays off (an
+			// @mention does not make a bot resolve its own threads) and the timeout
+			// wording is the plain authoritative one.
+			authorityReason = th.Reason
+			e.noteGateHold(item, gateReview, th.Reason, nil)
+		} else {
 			e.removeAwaitingReviewLabel(owner, repo, item)
 			return false, false, false, reviews
-		} else {
-			authorityReason = reason
 		}
 	}
 
@@ -861,6 +869,9 @@ func (e *Engine) reviewGateBlocksLanding(item gh.ProjectItem, stage *stages.Stag
 type reviewHold struct {
 	Blocked bool
 	Msg     string
+	// Reason is the bare cause when the hold is the expected-reviewer thread rule
+	// (#2648), so a caller can record it as the gate hold; empty otherwise.
+	Reason string
 }
 
 func blockedHold(format string, args ...any) reviewHold {
@@ -989,6 +1000,13 @@ func (e *Engine) reviewGateHoldFor(item gh.ProjectItem, stage *stages.Stage, own
 			}
 			if satisfied, reason := e.authorityVerdict(owner, repo, item.Number, prNumber, reviewDecision, reviews, item, stage); !satisfied {
 				return blockedHold("holding %s on PR #%d — authoritative gate still blocking: %s\n", route, prNumber, reason)
+			}
+			// #2648: the same thread rule checkReviewGate applies, so the advance gate,
+			// the landing gate, Phase 2 and fabrik_advance cannot disagree.
+			if th := e.expectedReviewerThreadHold(item, stage); th.Blocked {
+				h := blockedHold("holding %s on PR #%d — authoritative gate still blocking: %s\n", route, prNumber, th.Reason)
+				h.Reason = th.Reason
+				return h
 			}
 		}
 		// Deliberately does NOT call removeAwaitingReviewLabel here, unlike
@@ -2102,7 +2120,10 @@ func (e *Engine) dispatchReviewReinvoke(ctx context.Context, board *gh.ProjectBo
 		},
 		build: func(workDir string) []gh.Comment {
 			headBefore, _ = gitHeadSHA(workDir)
-			return e.buildReviewFeedbackComments(item)
+			// #2648: the held expected-reviewer threads ride the dispatch even though a
+			// worker already processed them; read fresh, so a thread resolved since
+			// handleReviewGate computed its set is not dispatched.
+			return mergeHeldThreadComments(e.buildReviewFeedbackComments(item), e.expectedReviewerThreadHold(item, stage).Comments)
 		},
 		after: func(workDir string, err error) {
 			// Only record a no-op when the reinvoke actually completed — a
