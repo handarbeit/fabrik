@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	gh "github.com/handarbeit/fabrik/github"
 	"github.com/handarbeit/fabrik/internal/claudeprofile"
 	"github.com/handarbeit/fabrik/warnings"
 )
@@ -43,6 +44,7 @@ type claudeAuthState struct {
 	probeStartedAt time.Time
 	profile        string // the description the panel entry named, snapshotted at activation
 	episode        int
+	cooled         map[string]struct{} // items given a hold cooldown; re-admitted on lift
 	disabled       atomic.Bool
 	interval       atomic.Int64 // nanoseconds; 0 = default
 }
@@ -270,10 +272,18 @@ func (e *Engine) clearClaudeAuthHold(reason string) bool {
 	s.held = false
 	s.probeInFlight = false
 	s.since, s.nextProbeAt = time.Time{}, time.Time{}
+	keys := make([]string, 0, len(s.cooled))
+	for k := range s.cooled {
+		keys = append(keys, k)
+	}
+	s.cooled = nil
 	s.mu.Unlock()
 	if !was {
 		return false
 	}
+	// Admit everything the hold put on cooldown on the next poll (through cycleSet,
+	// which bypasses cooldowns), so the lift costs no further wait (ADR 2642).
+	e.requeueDeferredDispatch(keys)
 	e.logf(0, "claude-auth", "lifting the Claude authentication hold: %s\n", reason)
 	if err := warnings.Resolve(claudeAuthWarningType + ":" + claudeAuthWarningSubject); err != nil {
 		e.logf(0, "warn", "resolving the %s warnings-panel entry failed: %v\n", claudeAuthWarningType, err)
@@ -358,4 +368,21 @@ func authObservedErr(err error, completed bool) error {
 		return nil
 	}
 	return err
+}
+
+// noteAuthHoldCooldown records an admission cooldown until `until` for an item the
+// hold refused, and remembers it so the lift re-admits it at once.
+func (e *Engine) noteAuthHoldCooldown(item gh.ProjectItem, until time.Time) {
+	e.recordStageRetryCooldownUntil(item, until)
+	s := &e.claudeAuth
+	s.mu.Lock()
+	if s.held {
+		if s.cooled == nil {
+			s.cooled = map[string]struct{}{}
+		}
+		if len(s.cooled) < 5000 {
+			s.cooled[issueKey(item, e.defaultRepo())] = struct{}{}
+		}
+	}
+	s.mu.Unlock()
 }

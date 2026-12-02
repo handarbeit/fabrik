@@ -41,6 +41,9 @@ func (e *Engine) settleClaudeLimitClearRequests(board *gh.ProjectBoard) {
 		return
 	}
 	e.clearClaudeUsageLimit(fmt.Sprintf("operator requested via %s on issue #%d", claudeClearLimitLabel, triggered[0].Number))
+	// The same label also ends the Claude authentication hold (ADR 2642): both are
+	// account-wide "Claude cannot run" holds and the operator's intent is "retry now".
+	e.clearClaudeAuthHold(fmt.Sprintf("operator requested via %s on issue #%d", claudeClearLimitLabel, triggered[0].Number))
 	for _, item := range triggered {
 		e.removeLabel(item, claudeClearLimitLabel)
 	}

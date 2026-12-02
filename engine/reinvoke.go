@@ -63,6 +63,9 @@ const (
 	didNotRunAPIError            didNotRunKind = "api-error"
 	didNotRunAPIKeyHelper        didNotRunKind = "api-key-helper"
 	didNotRunPostMerge           didNotRunKind = "post-merge"
+	// didNotRunAuthHold: the Claude login is unusable (ADR 2642) — either this
+	// invocation hit the authentication failure or the account-wide hold refused it.
+	didNotRunAuthHold didNotRunKind = "claude-auth-hold"
 	// didNotRunSkillUnresolved: the stage's skill reference resolved to no
 	// loaded plugin (ADR 2137), so no worker was spawned.
 	didNotRunSkillUnresolved didNotRunKind = "skill-unresolved"
@@ -110,6 +113,10 @@ func classifyDidNotRun(err error) didNotRunKind {
 	var limitErr *claudeUsageLimitError
 	if errors.As(err, &limitErr) {
 		return didNotRunUsageLimit
+	}
+	var authErr *claudeAuthFailedError
+	if errors.As(err, &authErr) {
+		return didNotRunAuthHold
 	}
 	var apiErr *claudeAPIErrorExit
 	if errors.As(err, &apiErr) {
@@ -222,6 +229,11 @@ func (e *Engine) dispatchReinvoke(ctx context.Context, board *gh.ProjectBoard, i
 	// Claude usage-limit hold (#2407): same position, so no worker is entered and
 	// nothing wakes the poll; the item gets a cooldown expiring at the lift.
 	if e.usageHoldReinvokeRefused(item, itemRepo, stage, opts) {
+		return
+	}
+
+	// Claude authentication hold (ADR 2642): same position and effect.
+	if e.authHoldReinvokeRefused(item, itemRepo, stage, opts) {
 		return
 	}
 

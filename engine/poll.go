@@ -2273,7 +2273,7 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 				if !blocked {
 					until = e.now().Add(e.claudeAuthProbeIntervalValue())
 				}
-				e.recordStageRetryCooldownUntil(item, until)
+				e.noteAuthHoldCooldown(item, until)
 				authBlocked++
 				continue
 			}

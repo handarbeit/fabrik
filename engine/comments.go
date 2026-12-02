@@ -265,6 +265,13 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 		return didNotRunAccountUsageLimited, nil
 	}
 
+	// Claude authentication hold (ADR 2642): the same full no-op while no probe is
+	// due; the item is re-admitted at the next probe time.
+	if e.recordAuthHoldCooldown(item) {
+		e.logf(item.Number, "claude-auth", "Claude authentication hold active; skipping comment review\n")
+		return didNotRunAuthHold, nil
+	}
+
 	// Forge-unreachable hold (#2393): same position and effect as the usage-limit
 	// hold above — a full no-op, the comment stays new. The short admission
 	// cooldown re-admits the item once the hold lifts.
@@ -648,6 +655,15 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 		// frequency-based thresholds, which stay unchanged (R2, Acceptance).
 		// This early return bypasses checkNoOpCommentCycle/checkCommentBreaker
 		// entirely for this cycle, mirroring the usage-limit exclusion above.
+		// An unusable Claude login (ADR 2642) is account-wide like the usage limit:
+		// bypass both comment breakers (it says nothing about this issue's thread),
+		// charge nothing and wait for the next probe.
+		var authErr *claudeAuthFailedError
+		if errors.As(err, &authErr) {
+			e.logf(item.Number, "claude-auth", "claude comment review could not authenticate; not counted toward the comment circuit breaker\n")
+			e.recordAuthHoldCooldown(item)
+			return didNotRunAuthHold, nil
+		}
 		var toolsDeniedErr *claudeToolsDeniedError
 		if errors.As(err, &toolsDeniedErr) {
 			toolsDeniedCount, willEscalate := e.recordToolsDeniedDetection(item, stage, toolsDeniedErr.ToolNames, toolsDeniedErr.Denials)
@@ -1015,6 +1031,11 @@ func (e *Engine) runCommentExtensionLoop(ctx context.Context, stage *stages.Stag
 	currentBudget := firstBudget
 	for {
 		invokeOpts.MaxTurnsOverride = currentBudget
+		admit, authProbe := e.claudeAuthGate(e.now())
+		if !admit {
+			err = authHeldRefusal()
+			break
+		}
 		var invOutput string
 		var invUsage TokenUsage
 		invOutput, completed, invUsage, err = e.claude.InvokeForComments(ctx, stage, *item, comments, workDir, invokeOpts)
@@ -1026,6 +1047,7 @@ func (e *Engine) runCommentExtensionLoop(ctx context.Context, stage *stages.Stag
 		if claudeProcessStarted(err) {
 			e.noteClaudeStarted(*item)
 		}
+		e.observeAuthOutcome(item.Number, authObservedErr(err, completed), authProbe)
 
 		var limitErr *claudeUsageLimitError
 		if errors.As(err, &limitErr) {

@@ -29,6 +29,8 @@ func TestClassifyDidNotRun(t *testing.T) {
 		{"usage limit", &claudeUsageLimitError{}, didNotRunUsageLimit},
 		{"api error", &claudeAPIErrorExit{TerminalReason: "api_error", NumTurns: 1}, didNotRunAPIError},
 		{"wrapped api error", fmt.Errorf("wrap: %w", &claudeAPIErrorExit{TerminalReason: "api_error"}), didNotRunAPIError},
+		{"auth failed", &claudeAuthFailedError{Message: "x"}, didNotRunAuthHold},
+		{"auth held refusal", authHeldRefusal(), didNotRunAuthHold},
 		{"api key helper", &apiKeyHelperDetectedError{Layer: "worktree", Path: "x"}, didNotRunAPIKeyHelper},
 		{"turn limit", &claudeTurnLimitError{TerminalReason: "max_turns", NumTurns: 50}, ""},
 		{"resume failure", &claudeResumeFailureError{Cause: errors.New("boom")}, ""},

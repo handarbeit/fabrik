@@ -3603,7 +3603,7 @@ func (e *Engine) handleAuthFailedExit(p stageOutcomeParams, authErr *claudeAuthF
 	}
 	e.emitRetryScheduled(item, stage, "claude-auth", retryAt)
 	if !postRunRetryRecordDisabled.Load() {
-		e.recordStageRetryCooldownUntil(item, retryAt)
+		e.noteAuthHoldCooldown(item, retryAt)
 	}
 	p.release()
 }
