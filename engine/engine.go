@@ -52,6 +52,7 @@ type Config struct {
 	CacheDivergenceWindow      time.Duration       // how recent an engine label/column write must be for a reverting reconcile, deep fetch or probe to be reported as cache-divergence (default 5m; #2170)
 	StallThreshold             time.Duration       // how long an item may show no observable progress (no worker activity, no status or label change) before the local read API classifies it stalled (default 30m; #1967, docs/state-machine.md §7.9). Zero disables stall classification.
 	CIWaitTimeout              time.Duration       // CI-gate liveness-stall dwell: how long CI may show no observable progress before pausing (default 30m; ADR-1410 — no longer a total-wait bound, see CIBackstopTimeout)
+	ClaudeAuthProbeInterval    time.Duration       // Gap between probe invocations while the Claude authentication hold stands (default 5m; #2642)
 	MergeStateUnknownTimeout   time.Duration       // How long a PR's merge state may stay continuously unknown (mergeable=null / mergeable_state=unknown) at the merge gate before the item is paused (default 30m; #2302)
 	CIBackstopTimeout          time.Duration       // Absolute cap on how long an item may sit in fabrik:awaiting-ci under any classification, bounding per-poll cost independent of CI duration (default 4h; ADR-1410, R5)
 	ReviewStatus               bool                // review_status: publish the fabrik/review commit status for every stage that waits for reviews (#2471, ADR 2471); a stage's own review_status overrides it
@@ -522,6 +523,7 @@ type Engine struct {
 	ciBackstopResumeSeen                  sync.Map                                  // key: "owner/repo#N"; value: time.Time — the newest fabrik:paused removal time the CIBackstopTimeout backstop read live (#2059 R1). Shared by every effectiveAnchor caller since #2064 (each tests it against its own timeout window). Skip-only memo: a memoised resume still inside the caller's timeout lets it skip without re-paging the events log; escalation is never decided from it, always from a fresh live read.
 	mergeTrainBatchSnapshotSeen           sync.Map                                  // key: trainKey ("owner/repo:baseBranch", mergeTrainKey — since #1648, was bare "owner/repo"), value: string signature (sorted item numbers) of the last-logged Queued batch snapshot
 	claudeUsageLimitMu                    sync.Mutex                                // guards claudeUsageLimitedUntil
+	claudeAuth                            claudeAuthState                           // account-wide Claude authentication hold (claude_auth_hold.go, ADR 2642)
 	claudeUsageLimitedUntil               time.Time                                 // zero = not usage limited; account-wide Claude dispatch usage-limit hold deadline (see usage_limit_backoff.go)
 	events                                chan tui.Event                            // nil in tests / plain-text mode; TUI goroutine consumes
 	logFile                               *os.File                                  // persistent log file at .fabrik/fabrik.log; nil if not opened
