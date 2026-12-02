@@ -799,7 +799,7 @@ func TestOverseerClearClaudeLimit_RefusesWithoutUsageLimit(t *testing.T) {
 	_, _, act := overseerEngine(t, client, ovItem{number: 5, status: "Implement"})
 	_, err := act.ClearClaudeLimit(localapi.ClearClaudeLimitParams{Subscriber: "s"})
 	pe, _ := refusedErr(t, err)
-	if !strings.Contains(pe.Message, "no Claude usage limit is active") {
+	if !strings.Contains(pe.Message, "no Claude usage limit or authentication hold is active") {
 		t.Errorf("message = %q", pe.Message)
 	}
 	wantNoWrites(t, client)

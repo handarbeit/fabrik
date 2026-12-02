@@ -1492,6 +1492,10 @@ type claudeResponse struct {
 	// exit; 429 marks a session/usage limit (ADR-1811). Decodes tolerantly —
 	// see apiErrorStatus.
 	APIErrorStatus apiErrorStatus `json:"api_error_status"`
+	// Error is the CLI's structured "error" field when the result object carries
+	// one (classifyAuthFailure, ADR 2642). Today it sits on the assistant line
+	// instead; both are consulted. Decodes tolerantly — see lenientString.
+	Error lenientString `json:"error"`
 	// PermissionDenials lists each tool call the CLI's permission layer
 	// denied during this invocation (e.g. a mutating tool blocked by a
 	// PreToolUse hook or an "ask" permission rule with no interactive prompt
@@ -2056,6 +2060,12 @@ func interpretClaudeResult(ctx context.Context, issueNumber int, rawOutput []byt
 				// that can never affect the classification above.
 				resetAt, resetReason := extractUsageLimitReset(rawOutput)
 				return text, false, usage, &claudeUsageLimitError{Message: msg, ResetAt: resetAt, ResetFallbackReason: resetReason}
+			} else if msg, detected := classifyAuthFailure(resp, rawOutput, guardUsage); detected {
+				// Account-wide: an unusable login affects every worker (ADR 2642). Checked
+				// before the transient api_error split and before classifyResumeFailure, so
+				// it never feeds the resume-failure counter (ADR-1414).
+				claudeLog(issueNumber, "claude-auth", "authentication failure detected (turns=%d, cost=$%.4f): %s\n", usage.TurnsUsed, usage.CostUSD, msg)
+				return text, false, usage, &claudeAuthFailedError{Message: msg}
 			} else if _, detected := classifyAPIErrorExit(resp, guardUsage); detected {
 				claudeLog(issueNumber, "claude", "api_error exit detected (turns=%d, cost=$%.4f) — stage did not run, not charged against max_retries\n", usage.TurnsUsed, usage.CostUSD)
 				return text, false, usage, &claudeAPIErrorExit{TerminalReason: resp.TerminalReason, NumTurns: resp.NumTurns, CostUSD: resp.CostUSD}
@@ -2098,6 +2108,15 @@ func interpretClaudeResult(ctx context.Context, issueNumber int, rawOutput []byt
 	// non-completion is an ordinary failure that counts against max_retries.
 	// See denialCausal's doc comment (including its error direction), and
 	// classifyToolsDenied's doc comment and ADR-1523.
+	// A CLI that exits 0 on an unusable login still reports is_error; the same
+	// structural classifier covers it (ADR 2642).
+	if !completed && ok && resp.IsError {
+		guardUsage := invocationGuardUsage(usage, rawOutput, resumeSessionID != "")
+		if msg, detected := classifyAuthFailure(resp, rawOutput, guardUsage); detected {
+			claudeLog(issueNumber, "claude-auth", "authentication failure detected on a clean exit (turns=%d, cost=$%.4f): %s\n", usage.TurnsUsed, usage.CostUSD, msg)
+			return text, false, usage, &claudeAuthFailedError{Message: msg}
+		}
+	}
 	if !completed && ok {
 		if toolNames, denials, detected := classifyToolsDenied(resp); detected {
 			if causal, reason := denialCausal(resp, rawOutput, commitsPushed); !causal {

@@ -288,6 +288,7 @@ func (ce *channelEvents) onTick() {
 	ce.enqueueDerived(out)
 	ce.remindDecisions()
 	ce.checkClaudeLimit()
+	ce.checkClaudeAuth()
 	ce.checkPipeline()
 	ce.checkAnomalies()
 	ce.publishSituations()
@@ -314,4 +315,60 @@ func (ce *channelEvents) checkClaudeLimit() {
 		ev.Content = "Claude usage limit lifted: dispatch resumes"
 	}
 	ce.enqueueDerived([]channelevents.Event{ev})
+}
+
+// checkClaudeAuth emits claude-auth-failed / claude-auth-restored on the edge of the
+// account-wide Claude authentication hold (#2642, ADR 2642): exactly one event
+// per episode, however many invocations failed or were refused. The episode
+// counter restarts at 1 in every process while the hub persists dedup keys
+// across restarts, so the dedup key also carries the hold's start time
+// (RFC3339Nano): an episode of a later process can never collide with an earlier one.
+func (ce *channelEvents) checkClaudeAuth() {
+	e := ce.e
+	info, held := e.claudeAuthHeldInfo()
+	now := e.now()
+	switch {
+	case held && ce.authEpisode != info.Episode:
+		ce.authEpisode = info.Episode
+		ce.authSince = info.Since
+		ce.enqueueDerived([]channelevents.Event{claudeAuthFailedEvent(info, now, false)})
+	case !held && ce.authEpisode != 0:
+		ep, since := ce.authEpisode, ce.authSince
+		ce.authEpisode, ce.authSince = 0, time.Time{}
+		ce.enqueueDerived([]channelevents.Event{{
+			Type: channelevents.ClaudeAuthRestored, At: now, Meta: map[string]string{"episode": strconv.Itoa(ep)},
+			DedupKey: claudeAuthDedupKey("claude-auth-restored", ep, since),
+			Content:  "Claude authentication restored: dispatch resumes",
+		}})
+	}
+}
+
+// claudeAuthDedupKey is `<type>:<episode>:<hold start, RFC3339Nano UTC>`.
+func claudeAuthDedupKey(typ string, episode int, since time.Time) string {
+	return typ + ":" + strconv.Itoa(episode) + ":" + since.UTC().Format(time.RFC3339Nano)
+}
+
+func claudeAuthFailedEvent(info claudeAuthInfo, now time.Time, catchUp bool) channelevents.Event {
+	ev := channelevents.Event{
+		Type: channelevents.ClaudeAuthFailed, At: now,
+		Content: "Claude authentication failed: all Claude dispatch is suspended until the worker login is renewed (see the claude_auth warning); the daemon probes again at " + info.NextProbeAt.UTC().Format(time.RFC3339),
+		Meta:    map[string]string{"episode": strconv.Itoa(info.Episode), "next_probe_at": info.NextProbeAt.UTC().Format(time.RFC3339)},
+	}
+	if catchUp {
+		ev.Content = "(catch-up) " + ev.Content
+		ev.Meta["catch_up"] = "true"
+	} else {
+		ev.DedupKey = claudeAuthDedupKey("claude-auth-failed", info.Episode, info.Since)
+	}
+	return ev
+}
+
+// claudeAuthCatchUpEvents lists the open authentication hold as a catch-up
+// snapshot for a new subscriber: current account state, no dedup key.
+func (e *Engine) claudeAuthCatchUpEvents(now time.Time) []channelevents.Event {
+	info, held := e.claudeAuthHeldInfo()
+	if !held {
+		return nil
+	}
+	return []channelevents.Event{claudeAuthFailedEvent(info, now, true)}
 }

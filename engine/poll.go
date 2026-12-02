@@ -2136,6 +2136,13 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 	var dispatched int
 	var deferredKeys []string
 	var deferredNums []string
+	var authBlocked int
+	var authProbeAdmitted bool
+	defer func() {
+		if authBlocked > 0 {
+			e.logfThrottled("claude-auth-dispatch", 0, "claude-auth", "Claude authentication hold active; %d candidate(s) not started this poll\n", authBlocked)
+		}
+	}()
 
 	// R5's sentinel check (below) fetches the live process table at most once
 	// per call to dispatchCandidates, lazily on first need, and reuses it for
@@ -2256,6 +2263,25 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 				continue
 			}
 		}
+		// Claude authentication hold (ADR 2642): read-only pre-lock gate. While the
+		// hold stands nothing starts and the item owns an admission cooldown until
+		// the next probe (ADR-2407), so a long hold costs no lock or worktree churn.
+		// When a probe is due only the first candidate of the poll is admitted; the
+		// innermost gate claims the probe.
+		if s := stages.FindStage(e.cfg.Stages, item.Status); s != nil && !s.CleanupWorktree {
+			if until, blocked := e.claudeAuthDispatchBlocked(e.now()); blocked || authProbeAdmitted {
+				if !blocked {
+					// A probe candidate already holds a slot this poll but has not
+					// claimed the probe yet, so this candidate waits only one short
+					// recheck, never a full probe interval: if the head candidate ends
+					// without reaching the innermost gate, the next poll re-admits it.
+					until = e.now().Add(e.mergeGateRecheckInterval())
+				}
+				e.noteAuthHoldCooldown(item, until)
+				authBlocked++
+				continue
+			}
+		}
 		// Acquire a semaphore slot without blocking (#2114). With every slot busy
 		// the candidate is deferred and the loop carries on; ctx cancellation is
 		// checked at the top of each iteration.
@@ -2265,6 +2291,14 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 			deferredKeys = append(deferredKeys, iKey)
 			deferredNums = append(deferredNums, fmt.Sprintf("#%d", item.Number))
 			continue
+		}
+		// The probe candidate is marked admitted only once it holds a slot and is
+		// about to get a worker; a slot-deferred candidate admits nothing, so it
+		// cannot starve the probe or cool the rest of the poll.
+		if s := stages.FindStage(e.cfg.Stages, item.Status); s != nil && !s.CleanupWorktree {
+			if _, held := e.claudeAuthHeldInfo(); held {
+				authProbeAdmitted = true
+			}
 		}
 		startTime := time.Now()
 		// Apply WorkerEntered synchronously before the goroutine starts so that

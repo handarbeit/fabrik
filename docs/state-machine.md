@@ -3957,6 +3957,8 @@ each discover the limit once.
 
 ### 7.3a Transient `api_error` Exemption
 
+**Authentication failures are not transient (#2642, ADR 2642):** an `api_error` whose structured `error` is `authentication_failed` is claimed by `classifyAuthFailure` before this classifier and holds dispatch account-wide — see §7.3f.
+
 **Scope (#1811, ADR-1811):** this section covers `api_error` exits whose `api_error_status` is **not**
 429. An `api_error` carrying `api_error_status == 429` is a session/usage limit — account-wide, not
 per-invocation — and is claimed by `classifyUsageLimitExit` first, taking §7.3's path (label,
@@ -4364,6 +4366,82 @@ small file reads and, at most once per tool per daemon lifetime, a version-check
 See §1.4's `fabrik:toolchain-stale` row, `docs/stage-lifecycle.md`'s "Toolchain Declaration Drift
 Detection (Worktree)", and [ADR-1786](../adrs/1786-toolchain-declaration-drift-detection.md).
 
+### 7.3f Claude Authentication Hold (#2642)
+
+An expired, revoked or missing worker login makes every invocation end with `terminal_reason: "api_error"`
+and the structured `error` value `authentication_failed`. Before #2642 that was a transient `api_error`
+(§7.3a): uncharged and retried on cooldown with no bound, so two items looped about 13 hours
+(~150 invocations) while `fabrik_situation` reported `nothing_needs_you: true` (community report #2632).
+An authentication failure is account-wide and only an operator can fix it, so it now suspends dispatch
+the way the usage-limit hold (§7.3) does, but with **no deadline**. ADR 2642.
+
+**Classification (`engine/claude_auth_classify.go`).** `classifyAuthFailure` runs in `interpretClaudeResult`
+after `classifyUsageLimitExit` and before `classifyAPIErrorExit`, so a 429 can never read as auth and the
+generic fall-through's resume-failure counter is never touched (ADR-1414). It returns `claudeerr.AuthFailedError`,
+a type distinct from `UsageLimitError` and `APIErrorExit` (ADR-1458 made the latter per-invocation, which is
+exactly the wrong model). Structural only, in order: (1) the result object's `error` field
+(`claudeResponse.Error`, a `lenientString` so a mistyped value cannot discard the result); (2) the top-level
+`error` key of any `assistant` or `result` stream line (a JSON key lookup; message content is never read) — a
+live capture against an empty `CLAUDE_CONFIG_DIR` (`engine/testdata/auth_failed_not_logged_in_stream.jsonl`)
+shows the CLI puts `"error":"authentication_failed"` on the **assistant** line and only `api_error` on the
+result line, exit status 1; (3) **only when no structured `error` appears anywhere in the stream**, the CLI's
+own `result` text ("Failed to authenticate", "login reached its time limit", "Not logged in"), and only for an
+`is_error` result with `num_turns <= 1`. A different structured `error` value (for example `rate_limit`)
+stops the fallback. The real-work guard of the other classifiers applies (`invocationGuardUsage`). The same
+classifier also runs on the clean-exit path (`!completed && resp.IsError`).
+
+**The hold (`engine/claude_auth_hold.go`).** `Engine.claudeAuth` (mutex-guarded, in memory only): `since`,
+`nextProbeAt`, a probe-in-flight claim with a 30-minute staleness bound, and an episode counter. A restart
+loses it; the first failing invocation re-establishes it. `observeAuthOutcome` is the only place it is
+activated, re-asserted, lifted or released, called after each Claude invocation at the four sites. It is independent
+of the usage-limit hold; both can stand together and lifting one does not lift the other.
+
+**Gates (all four invocation sites).** Pre-lock, read-only gates avoid hours of lock and worktree churn:
+`dispatchCandidates` (not for cleanup stages; when a probe is due only the first candidate of the poll is
+admitted), `recordAuthHoldCooldown` at the top of `processCommentsClassified`, and `authHoldReinvokeRefused` in
+`dispatchReinvoke`. Each records a `retry-backoff` admission cooldown until `nextProbeAt` (ADR-2407, ADR-2232)
+and the reinvoke refunds its cycle (`didNotRunAuthHold`, ADR-1812). The innermost gate, `claudeAuthGate`,
+sits immediately before the invocation in `runInvocationWithExtension`, `runCommentExtensionLoop` and
+`resolveConflictWithClaude`; it is the only place the probe is claimed, so a skipped dispatch cannot leak the
+claim. A refusal there is `AuthFailedError{Held: true}`, which never re-activates or extends the hold; in the
+merge train it is `errAuthHeldNotAttempted`, read by `trainCancelled` as uncharged "not attempted" (no
+ejection, no `recordTrial`, no bisect fallback). Workers already running are not cancelled.
+
+**What an authentication failure does not do.** `handleAuthFailedExit` records `StageAttempted` and an admission
+cooldown until the next probe, and nothing else: no `StageRetryIncremented`, no `stage:<name>:failed`, no
+`fabrik:paused`, no label, no comment, no status line. The comment path has its own arm ahead of
+`checkNoOpCommentCycle` / `checkCommentBreaker`, so neither breaker is charged.
+
+**Lift.** (1) *Half-open probe:* once `nextProbeAt` (`--claude-auth-probe-interval`, `FABRIK_CLAUDE_AUTH_PROBE_INTERVAL`,
+minutes, default 5) passes, exactly one real invocation is admitted at the innermost gate. It lifts the hold if it
+reached the model (success, completed, turn limit, usage limit, tool denial); an authentication failure again
+re-asserts it and moves `nextProbeAt` one interval on (logged); any other outcome (network, 5xx, kill) is
+inconclusive — the hold stands and the probe is deferred one interval. A success from a worker that was **not**
+the probe never lifts the hold, so a worker that began before it cannot undo it. The probe spends one real
+stage or comment run rather than a separate `claude -p` spawn: it needs no new invoker interface or goroutine,
+goes through the worker's own environment and scrub, and its cost is about zero when it fails. (2) *Operator
+override:* the existing `fabrik:clear-claude-limit` label and `fabrik_clear_claude_limit` tool also clear this
+hold (the action is refused only when neither hold is active and names which it cleared). On any lift the panel
+entry is resolved, the items the hold put on cooldown are re-admitted through `requeueDeferredDispatch`, and a
+`claude-auth-restored` event is published.
+
+**Operator surfaces.** *Panel:* `warnings.Report` type `claude_auth`, subject `account`
+(key `claude_auth:account`): the worker profile from `claudeprofile.Current()` (path and the source that
+supplied it, or "the default profile"), `CLAUDE_CONFIG_DIR=<path> claude auth login` (plain `claude auth login`
+for the default), and, for unattended daemons, `claude setup-token` plus `CLAUDE_CODE_OAUTH_TOKEN` — which Fabrik
+scrubs from workers (ADR-1346), so the text states it must also be listed in `FABRIK_ANTHROPIC_ENV_PASSTHROUGH`. The
+fingerprint is the profile only. *Health:* `fabrik_health.claude_auth_hold` `{held, since, next_probe_at}`,
+present only while held. *Situation:* an anomaly of kind `claude-auth-failed` (scope `account`), so
+`nothing_needs_you` is false. *Channel:* account-wide, immediate `claude-auth-failed` / `claude-auth-restored`,
+one pair per episode (`checkClaudeAuth`, edge-detected on the consumer goroutine; episode-unique dedup keys; an
+open episode is part of the catch-up snapshot). The usage-limit hold is not converted to an anomaly.
+
+**Unchanged.** 5xx and overloaded `api_error` (§7.3a) and the 429 usage-limit path (§7.3) behave as before.
+Seams (per Engine): `SetClaudeAuthHoldDisabledForTest` (the neutralisation: classification still returns the
+type but the hold and its gates are inert, which reproduces the #2632 loop), `SetClaudeAuthProbeIntervalForTest`.
+Tests: `engine/claude_auth_test.go`, `engine/claude_auth_hold_test.go`, `engine/claude_auth_stage_test.go`, sim twin
+`tests/sim/claude_auth_hold_test.go`.
+
 ### 7.4 Multi-Instance Lock Protocol
 
 Per [ADR-007](../adrs/007-label-based-locking.md):
@@ -4612,7 +4690,7 @@ A detected stall still applies `StageRetryIncremented` and counts against `MaxRe
 
 ### 7.11 Stale Warning Sweep
 
-`.fabrik/warnings.json` (`warnings/warnings.go`, ADR-052) backs the TUI's Warnings panel. Several
+`.fabrik/warnings.json` (`warnings/warnings.go`, ADR-052) backs the TUI's Warnings panel. (The `claude_auth:account` entry of §7.3f is recorded while the Claude authentication hold stands and resolved when it lifts.) Several
 engine-side detectors record an entry when a condition is true and clear it via `warnings.Clear` when
 the *same* re-checked subject's condition resolves — but a subject that stops being checked at all (a
 repo leaves the board, a stage is renamed or its YAML deleted) never revisits the `Clear` branch, so its
@@ -4980,6 +5058,7 @@ Seams (per-Engine): `SetStageDispatchCapDisabledForTest`, `SetUnchangedInputExem
 | `blocker-cleared` | the `fabrik:blocked` removal delta (the push-unblock path and the `checkDependencies` defense-in-depth path, see the `fabrik:blocked` label row) | per dependent issue |
 | `children-spawned` | `spawnChildren`, after every child is created, wired and `fabrik:children-spawned` applied (§6.7) | `children`, `count` |
 | `landing-verification-failed` | the `fabrik:landing-verification-failed` label delta (`failLandingVerification`, §6.19) | |
+| `claude-auth-failed`, `claude-auth-restored` | the edge of the Claude authentication hold (§7.3f, #2642), checked on the consumer's tick; one pair per episode with episode-unique dedup keys, and an open episode is part of the catch-up snapshot | account-wide and immediate; `episode`, `next_probe_at` |
 | `claude-usage-limited`, `claude-usage-limit-lifted` | the edge of `claudeUsageLimitedUntilTime` (§7.3), checked on `activateClaudeUsageLimit`/`clearClaudeUsageLimit` and on the ticker, so a usage-limit hold that simply expires is also reported | account-wide: no issue or repo; they ignore repo/issue/milestone scopes and reach every subscriber whose event filter admits them |
 | `pipeline-stalled`, `pipeline-resumed` | `engine/channel_pipeline.go` (#2124, ADR 2124), `checkPipeline` from the deriver's ticker, on the consumer goroutine — independent of the poll loop, so a blocked poll is still seen (FR-012). **Poll scope** (`scope=poll`): the §7.13 overdue verdict turns true (`pipeline-stalled`, `cause` `poll-in-progress` or `no-poll-started`, `interval_seconds`, `blocked_seconds`, `overdue_after_seconds`, `step` when a poll is running and the step is known) and ends (`pipeline-resumed`) when the verdict clears or the health mirror's `stall_epoch` — bumped by `beginPoll`/`endPoll` whenever they close an overdue interval — moved, which catches an episode that ended and restarted between two ticks. **Merge-train scope** (`scope=merge-train`, `partition`, `members`, `oldest_queued_seconds`, `idle_reason`): a partition meets the §7.13 stall condition; resolved when a run starts (active run), the members leave Queued, or the partition disappears. A partition stall is published even while the poll stall is open; the poll event carries the poll cause, the partition event its own | account-wide and immediate: no issue, they ignore repo/issue/milestone scopes. Dedup keys `pipeline-stalled:<scope>:<anchor RFC3339Nano>:<seq>` (and `pipeline-resumed:…` with the same suffix) are unique per episode — the anchor is the poll's start (or missed due time) or the partition's oldest queued time, `seq` a per-process episode counter — because the hub persists dedup keys and a static key would swallow every later episode. Episode memory is in memory only: a restarted daemon that is still stalled re-raises. Detection latency is at most K × interval plus the 30 s tick |
 | `retry-starved`, `retry-resumed` | `engine/channel_anomaly.go` (#2170, ADR 2170), `checkAnomalies` from the deriver's ticker and drain. `finalizeStageOutcome`'s retry branch (and the usage-limit short-circuit) calls the `emitRetryScheduled` hook with the cause and a due time stamped from `e.now()` (`e.now() + stageRetryBackoff()`, or the hold end), because `LastAttemptAt` is wall-clock and `CooldownAt` is consumed on admission (ADR 2096). `dispatchCandidates` calls `emitDispatchDeferred` where it logs `deferred dispatch`. An open fact becomes an episode when `now - max(due, last usage-limit lift) >= threshold` with no worker; reason is `no worker slot` (a deferral recorded since due, or the general pool full; `slots_in_use`/`slots_max`), else `poll overdue` (§7.13 verdict), else `unknown`. A fact that was never announced is dropped silently when the item is paused, blocked, awaiting input or done, left the stage or closed; an announced episode always closes with `retry-resumed`, whose `how` meta is `dispatched` when a worker enters and otherwise `closed`, `advanced`, `held` or `gone`. A deferral explains `no worker slot` only while it keeps recurring (recorded no earlier than the due time and within `max(3 × poll, 2 min)` of the check) | item-scoped, immediate; dedup keys `retry-starved:<ref>:<due RFC3339Nano>:<seq>` and `retry-resumed:…` are unique per episode. In memory only. Reinvoke and comment-review dispatches and cooldown holds (`dep-blocked`, `feedback-pending`, `review-blocked`) are not stage retries and are not reported here |

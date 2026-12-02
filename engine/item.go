@@ -1369,6 +1369,14 @@ func (e *Engine) runInvocationWithExtension(ctx context.Context, item gh.Project
 		// running) is picked up on the next invocation rather than staying
 		// pinned to the pre-loop resolution for the rest of this call.
 		opts.FabrikRoot, opts.PRNumber = e.resolveFabrikEnvOpts(item, stage, resume)
+		// The account-wide Claude authentication hold (ADR 2642): the innermost gate,
+		// where the half-open probe is claimed. A refusal is a pre-spawn did-not-run.
+		admit, authProbe := e.claudeAuthGate(e.now())
+		if !admit {
+			e.logf(item.Number, "claude-auth", "Claude authentication hold active; skipping invocation\n")
+			err = authHeldRefusal()
+			break
+		}
 		var invOutput string
 		var invUsage TokenUsage
 		invOutput, completed, invUsage, err = e.claude.Invoke(ctx, stage, item, nil, resume, workDir, opts)
@@ -1377,6 +1385,7 @@ func (e *Engine) runInvocationWithExtension(ctx context.Context, item gh.Project
 		if claudeProcessStarted(err) {
 			e.noteClaudeStarted(item)
 		}
+		e.observeAuthOutcome(item.Number, authObservedErr(err, completed), authProbe)
 
 		var limitErr *claudeUsageLimitError
 		if errors.As(err, &limitErr) {
@@ -1512,7 +1521,7 @@ func (e *Engine) finalizeStageOutcome(p stageOutcomeParams) {
 		// (apiKeyHelper, unresolved skill) touched no session and is left alone.
 		var preSpawnAPIKey *apiKeyHelperDetectedError
 		var preSpawnSkill *skillUnresolvedError
-		if claudeRan && !errors.As(err, &preSpawnAPIKey) && !errors.As(err, &preSpawnSkill) {
+		if claudeRan && !errors.As(err, &preSpawnAPIKey) && !errors.As(err, &preSpawnSkill) && !isAuthHeldRefusal(err) {
 			e.markSessionClosed(item, stage.Name, false)
 		}
 		if p.ctx.Err() != nil {
@@ -1549,6 +1558,14 @@ func (e *Engine) finalizeStageOutcome(p stageOutcomeParams) {
 		var limitErr *claudeUsageLimitError
 		if errors.As(err, &limitErr) {
 			e.handleUsageLimitExit(p, limitErr)
+			return
+		}
+
+		// An unusable Claude login (ADR 2642) is account-wide and not a stage
+		// failure either: no retry is charged, nothing is paused or labelled.
+		var authErr *claudeAuthFailedError
+		if errors.As(err, &authErr) {
+			e.handleAuthFailedExit(p, authErr)
 			return
 		}
 
@@ -3558,6 +3575,36 @@ func (e *Engine) handleUsageLimitExit(p stageOutcomeParams, limitErr *claudeUsag
 		}
 	}
 
+	p.release()
+}
+
+// handleAuthFailedExit is finalizeStageOutcome's arm for an unusable Claude login
+// (ADR 2642), whether this invocation hit it or the hold's own gate refused it.
+// The same "StageAttempted, never StageRetryIncremented" split as
+// handleUsageLimitExit, but with no item comment, label, status line or pause:
+// the condition is account-wide and is surfaced once on the operator surfaces
+// (warnings panel, health, situation, channel), not on every item the daemon
+// touches. The item gets an admission cooldown until the next probe, so it is
+// neither hot-looped nor stranded (ADR-2407).
+func (e *Engine) handleAuthFailedExit(p stageOutcomeParams, authErr *claudeAuthFailedError) {
+	item := p.item
+	stage := p.stage
+
+	e.logf(item.Number, "claude-auth", "stage %q did not run — Claude authentication failed; not charged against max_retries\n", stage.Name)
+	e.store.Apply(itemstate.StageAttempted{
+		Repo:      p.repoStr,
+		Number:    item.Number,
+		StageName: stage.Name,
+		At:        time.Now(),
+	})
+	retryAt := e.now().Add(e.stageRetryBackoff())
+	if info, held := e.claudeAuthHeldInfo(); held && info.NextProbeAt.After(retryAt) {
+		retryAt = info.NextProbeAt
+	}
+	e.emitRetryScheduled(item, stage, "claude-auth", retryAt)
+	if !postRunRetryRecordDisabled.Load() {
+		e.noteAuthHoldCooldown(item, retryAt)
+	}
 	p.release()
 }
 

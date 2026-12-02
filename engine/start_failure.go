@@ -57,7 +57,7 @@ func claudeProcessStarted(err error) bool {
 	}
 	var preSpawnAPIKey *apiKeyHelperDetectedError
 	var preSpawnSkill *skillUnresolvedError
-	return !errors.As(err, &preSpawnAPIKey) && !errors.As(err, &preSpawnSkill)
+	return !errors.As(err, &preSpawnAPIKey) && !errors.As(err, &preSpawnSkill) && !isAuthHeldRefusal(err)
 }
 
 type startFailureItem struct {

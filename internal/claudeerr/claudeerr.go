@@ -127,6 +127,33 @@ func (e *APIErrorExit) Error() string {
 	return fmt.Sprintf("claude exited: transient api_error (terminal_reason=%q, num_turns=%d, cost=$%.4f)", e.TerminalReason, e.NumTurns, e.CostUSD)
 }
 
+// AuthFailedError signals that a Claude invocation exited because the worker's
+// Claude login is not usable (expired, revoked or missing): the CLI's structured
+// "error" field reads "authentication_failed" (ADR 2642). The stage never ran, so
+// the exit is excluded from max_retries like the rest of the did-not-run family.
+//
+// Deliberately distinct from both UsageLimitError and APIErrorExit. APIErrorExit
+// is per-invocation and self-resolving (ADR-1458), which is exactly the model
+// that made an expired login loop for hours (#2632); UsageLimitError carries a
+// deadline and persistence. An auth failure is account-wide and lifts only when a
+// probe invocation authenticates or an operator clears it, so it has its own type
+// and its own hold (engine/claude_auth_hold.go).
+type AuthFailedError struct {
+	// Message names the structural field that triggered detection, for logging.
+	Message string
+	// Held is true for a refusal by the hold's own gate: the invocation was never
+	// started (or was refused before it could run), so the error must not
+	// re-activate or extend the hold.
+	Held bool
+}
+
+func (e *AuthFailedError) Error() string {
+	if e.Held {
+		return "claude dispatch held: Claude authentication failed (account-wide hold)"
+	}
+	return fmt.Sprintf("claude authentication failed: %s", e.Message)
+}
+
 // ResumeFailureError signals that a Claude invocation which resumed an
 // existing session (--resume) failed for a reason none of the more specific
 // classifiers above caught. Unlike UsageLimitError/APIErrorExit, this does

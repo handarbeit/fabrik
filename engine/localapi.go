@@ -1244,6 +1244,9 @@ func (b localAPIBackend) Health(localapi.HealthParams) (*localapi.HealthResult, 
 		// by awaitDrain, which starts once the poll in progress at the SIGHUP returns.
 		res.Draining = &localapi.DrainHealth{Since: localapi.KnownTime(h.DrainSince), WorkersRemaining: len(b.e.drainWorkers())}
 	}
+	if info, held := e.claudeAuthHeldInfo(); held {
+		res.ClaudeAuthHold = &localapi.ClaudeAuthHealth{Held: true, Since: localapi.KnownTime(info.Since), NextProbeAt: localapi.KnownTime(info.NextProbeAt)}
+	}
 	if h.ForgeHeld {
 		res.ForgeHold = &localapi.ForgeHoldHealth{Since: localapi.KnownTime(h.ForgeSince), Failures: h.ForgeFailures, LastError: h.ForgeLastError}
 	}

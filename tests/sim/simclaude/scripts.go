@@ -64,6 +64,16 @@ func APIErrorExit() Script {
 	}
 }
 
+// AuthFailedExit returns a Script mirroring an invocation whose Claude login is
+// unusable (#2642, ADR 2642): empty output, completed=false, zero usage and a
+// *claudeerr.AuthFailedError. The engine treats it as an account-wide did-not-run:
+// no retry charge, no label, no comment, and the authentication hold starts.
+func AuthFailedExit() Script {
+	return func(ctx context.Context, stage *stages.Stage, issue gh.ProjectItem, newComments []gh.Comment, resume bool, workDir string, opts engine.InvokeOptions) (string, bool, engine.TokenUsage, error) {
+		return "", false, engine.TokenUsage{}, &claudeerr.AuthFailedError{Message: "result error=authentication_failed"}
+	}
+}
+
 // StartFailure returns a Script mirroring a Claude process that cannot be
 // launched (#2499): the *exec.Error the OS-level start returns when the binary
 // is not on PATH, with no output and zero usage. finalizeStageOutcome

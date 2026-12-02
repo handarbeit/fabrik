@@ -562,8 +562,17 @@ func (a *overseerActor) ClearClaudeLimit(p localapi.ClearClaudeLimitParams) (*lo
 	defer a.mu.Unlock()
 	e := a.e
 
-	if _, ok := e.claudeUsageLimitedUntilTime(e.now()); !ok {
-		return nil, localapi.Refused(localapi.RefusalState{}, "no Claude usage limit is active in the daemon, so there is nothing to clear")
+	_, usageHeld := e.claudeUsageLimitedUntilTime(e.now())
+	_, authHeld := e.claudeAuthHeldInfo()
+	if !usageHeld && !authHeld {
+		return nil, localapi.Refused(localapi.RefusalState{}, "no Claude usage limit or authentication hold is active in the daemon, so there is nothing to clear")
+	}
+	holds := "usage-limit hold"
+	switch {
+	case usageHeld && authHeld:
+		holds = "usage-limit and authentication holds"
+	case authHeld:
+		holds = "authentication hold"
 	}
 
 	var pick *itemstate.ItemState
@@ -612,9 +621,9 @@ func (a *overseerActor) ClearClaudeLimit(p localapi.ClearClaudeLimitParams) (*lo
 		Action:  localapi.MethodClearClaudeLimit,
 		Issue:   t.ref,
 		Changed: true,
-		Summary: fmt.Sprintf("applied %s to %s; the engine clears the account-wide usage-limit hold on its next poll", labelClearLimit, t.ref),
+		Summary: fmt.Sprintf("applied %s to %s; the engine clears the account-wide %s on its next poll", labelClearLimit, t.ref, holds),
 		Writes:  []string{"added " + labelClearLimit},
-		Notes:   []string{fmt.Sprintf("the label was placed on %s, chosen by the daemon; the usage-limit hold it clears is account-wide, not specific to that issue", t.ref)},
+		Notes:   []string{fmt.Sprintf("the label was placed on %s, chosen by the daemon; the hold it clears is account-wide, not specific to that issue", t.ref)},
 	}
-	return a.finish(res, t, fmt.Sprintf("requested clearing the account-wide Claude usage limit (applied `%s` to %s, an item the daemon chose; the hold is not specific to this issue)", labelClearLimit, t.ref), requester), nil
+	return a.finish(res, t, fmt.Sprintf("requested clearing the account-wide Claude "+holds+" (applied `%s` to %s, an item the daemon chose; the hold is not specific to this issue)", labelClearLimit, t.ref), requester), nil
 }

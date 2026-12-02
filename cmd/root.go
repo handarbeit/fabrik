@@ -60,6 +60,7 @@ type Config struct {
 	ItemWedgedThreshold        int    // minutes a gate may hold an item with no worker dispatched or queued before an item-wedged channel event; 0 means use default (10) (#2170)
 	CacheDivergenceWindow      int    // minutes within which a reconcile/deep-fetch/probe reverting an engine write is reported as cache-divergence; 0 means use default (5) (#2170)
 	StallThreshold             int    // minutes; how long an item may show no observable progress before the local read API (fabrik mcp) classifies it stalled; 0 means use default (30) (#1967)
+	ClaudeAuthProbeInterval    int    // minutes between probes while the Claude authentication hold stands; 0 means use default (5) (#2642)
 	MergeStateUnknownTimeout   int    // minutes; bound on a continuously unknown PR merge state at the merge gate; 0 means use default (30) (#2302)
 	CIBackstopTimeout          int    // minutes; absolute fabrik:awaiting-ci cap independent of CI duration; 0 means use default (240 = 4h) (ADR-1410, R5)
 	WorkerStaleMins            int    // minutes; 0 means use default (5)
@@ -236,6 +237,7 @@ func Execute() error {
 	flag.IntVar(&cfg.ItemWedgedThreshold, "item-wedged-threshold", 0, "Minutes a gate may hold an item with no worker dispatched or queued before an item-wedged channel event is published (0 = use default of 10; also FABRIK_ITEM_WEDGED_THRESHOLD)")
 	flag.IntVar(&cfg.CacheDivergenceWindow, "cache-divergence-window", 0, "Minutes within which a reconcile, deep fetch or probe that reverts an engine write is reported as cache-divergence (0 = use default of 5; also FABRIK_CACHE_DIVERGENCE_WINDOW)")
 	flag.IntVar(&cfg.StallThreshold, "stall-threshold", 0, "Minutes an item may show no observable progress (no worker activity, no status or label change) before the fabrik mcp overseer tools classify it stalled (0 = use default of 30; also FABRIK_STALL_THRESHOLD)")
+	flag.IntVar(&cfg.ClaudeAuthProbeInterval, "claude-auth-probe-interval", 0, "Minutes between probe invocations while the Claude authentication hold stands (0 = use default of 5; also FABRIK_CLAUDE_AUTH_PROBE_INTERVAL; #2642)")
 	flag.IntVar(&cfg.MergeStateUnknownTimeout, "merge-state-unknown-timeout", 0, "Minutes a PR's merge state may stay unknown (mergeable=null / mergeable_state=unknown) at the merge gate before the item is paused (0 = use default of 30; also FABRIK_MERGE_STATE_UNKNOWN_TIMEOUT; #2302)")
 	flag.IntVar(&cfg.CIBackstopTimeout, "ci-backstop-timeout", 0, "Absolute cap in minutes on how long an item may sit in fabrik:awaiting-ci under any classification, bounding per-poll cost independent of CI duration (0 = use default of 240 = 4h; also FABRIK_CI_BACKSTOP_TIMEOUT; ADR-1410)")
 	flag.IntVar(&cfg.WorkerStaleMins, "worker-stale-timeout", 0, "Minutes before a stale worker heartbeat triggers PID-liveness check (0 = use default of 5; also FABRIK_WORKER_STALE_TIMEOUT)")
@@ -528,6 +530,9 @@ func Execute() error {
 	}
 	if !explicitFlags["stall-threshold"] {
 		cfg.StallThreshold = resolveInt(cfg.StallThreshold, "FABRIK_STALL_THRESHOLD", "of minutes", 30)
+	}
+	if !explicitFlags["claude-auth-probe-interval"] {
+		cfg.ClaudeAuthProbeInterval = resolveInt(cfg.ClaudeAuthProbeInterval, "FABRIK_CLAUDE_AUTH_PROBE_INTERVAL", "of minutes", 5)
 	}
 	if !explicitFlags["merge-state-unknown-timeout"] {
 		cfg.MergeStateUnknownTimeout = resolveInt(cfg.MergeStateUnknownTimeout, "FABRIK_MERGE_STATE_UNKNOWN_TIMEOUT", "of minutes", 30)
@@ -1183,6 +1188,7 @@ func Execute() error {
 		ReviewWaitTimeout:          reviewWaitTimeout(cfg.ReviewWaitTimeout),
 		MaxReviewCycles:            maxReviewCycles(cfg.MaxReviewCycles),
 		CIWaitTimeout:              ciWaitTimeout(cfg.CIWaitTimeout),
+		ClaudeAuthProbeInterval:    claudeAuthProbeInterval(cfg.ClaudeAuthProbeInterval),
 		MergeStateUnknownTimeout:   mergeStateUnknownTimeout(cfg.MergeStateUnknownTimeout),
 		CIBackstopTimeout:          ciBackstopTimeout(cfg.CIBackstopTimeout),
 		StallThreshold:             stallThreshold(cfg.StallThreshold),
@@ -1607,6 +1613,15 @@ func minutesOrDefault(minutes, def int) time.Duration {
 func ciBackstopTimeout(minutes int) time.Duration {
 	if minutes <= 0 {
 		return 240 * time.Minute
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+// claudeAuthProbeInterval converts a ClaudeAuthProbeInterval config value
+// (minutes) to a time.Duration; 0 (unset) is the default of 5 minutes (#2642).
+func claudeAuthProbeInterval(minutes int) time.Duration {
+	if minutes <= 0 {
+		return 5 * time.Minute
 	}
 	return time.Duration(minutes) * time.Minute
 }
