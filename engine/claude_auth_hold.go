@@ -66,9 +66,6 @@ func (e *Engine) claudeAuthProbeInterval() time.Duration {
 	return defaultClaudeAuthProbeInterval
 }
 
-// claudeAuthProbeIntervalValue is the configured probe interval (for callers outside this file).
-func (e *Engine) claudeAuthProbeIntervalValue() time.Duration { return e.claudeAuthProbeInterval() }
-
 // claudeAuthHeldInfo reports whether the hold stands, read-only.
 func (e *Engine) claudeAuthHeldInfo() (claudeAuthInfo, bool) {
 	s := &e.claudeAuth
