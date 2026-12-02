@@ -64,6 +64,9 @@ func (e *Engine) claudeAuthProbeInterval() time.Duration {
 	return defaultClaudeAuthProbeInterval
 }
 
+// claudeAuthProbeIntervalValue is the configured probe interval (for callers outside this file).
+func (e *Engine) claudeAuthProbeIntervalValue() time.Duration { return e.claudeAuthProbeInterval() }
+
 // claudeAuthHeldInfo reports whether the hold stands, read-only.
 func (e *Engine) claudeAuthHeldInfo() (claudeAuthInfo, bool) {
 	s := &e.claudeAuth
@@ -339,4 +342,20 @@ func (e *Engine) SetClaudeAuthProbeIntervalForTest(d time.Duration) {
 func (e *Engine) ClaudeAuthHeldForTest() bool {
 	_, held := e.claudeAuthHeldInfo()
 	return held
+}
+
+// isAuthHeldRefusal reports whether err is the hold's own gate refusing a start:
+// nothing was spawned.
+func isAuthHeldRefusal(err error) bool {
+	var a *claudeAuthFailedError
+	return errors.As(err, &a) && a.Held
+}
+
+// authObservedErr is the outcome observeAuthOutcome judges: an invocation that
+// completed the stage reached Claude whatever its exit status.
+func authObservedErr(err error, completed bool) error {
+	if completed {
+		return nil
+	}
+	return err
 }

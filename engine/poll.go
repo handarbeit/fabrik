@@ -2136,6 +2136,13 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 	var dispatched int
 	var deferredKeys []string
 	var deferredNums []string
+	var authBlocked int
+	var authProbeAdmitted bool
+	defer func() {
+		if authBlocked > 0 {
+			e.logfThrottled("claude-auth-dispatch", 0, "claude-auth", "Claude authentication hold active; %d candidate(s) not started this poll\n", authBlocked)
+		}
+	}()
 
 	// R5's sentinel check (below) fetches the live process table at most once
 	// per call to dispatchCandidates, lazily on first need, and reuses it for
@@ -2254,6 +2261,24 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 				e.logf(item.Number, "worker-liveness", "refusing dispatch: sentinel %q still live for a cleared worker\n", sentinel)
 				e.recordSentinelLiveCooldown(item)
 				continue
+			}
+		}
+		// Claude authentication hold (ADR 2642): read-only pre-lock gate. While the
+		// hold stands nothing starts and the item owns an admission cooldown until
+		// the next probe (ADR-2407), so a long hold costs no lock or worktree churn.
+		// When a probe is due only the first candidate of the poll is admitted; the
+		// innermost gate claims the probe.
+		if s := stages.FindStage(e.cfg.Stages, item.Status); s != nil && !s.CleanupWorktree {
+			if until, blocked := e.claudeAuthDispatchBlocked(e.now()); blocked || authProbeAdmitted {
+				if !blocked {
+					until = e.now().Add(e.claudeAuthProbeIntervalValue())
+				}
+				e.recordStageRetryCooldownUntil(item, until)
+				authBlocked++
+				continue
+			}
+			if _, held := e.claudeAuthHeldInfo(); held {
+				authProbeAdmitted = true
 			}
 		}
 		// Acquire a semaphore slot without blocking (#2114). With every slot busy
