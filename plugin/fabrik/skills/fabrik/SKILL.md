@@ -111,7 +111,7 @@ These tools write, and each one posts an audit comment on the item naming who as
 | `fabrik_set_blocked_by` | Add and remove `blockedBy` edges on one issue to order work (blockers as `owner/repo#N`, a bare `N` meaning the issue's own repo). Set the edges before giving the item an autonomy label or a pipeline column. It starts no work and never touches `fabrik:blocked`; refused for a cycle, a self-block, a pull request, or edges the daemon does not know |
 | `fabrik_set_autonomy` | Make the item `cruise`, `yolo` or `none` |
 | `fabrik_revalidate` | Force a Validate re-run |
-| `fabrik_clear_claude_limit` | Clear an account-wide Claude usage-limit suspension without restarting the daemon |
+| `fabrik_clear_claude_limit` | Clear an account-wide Claude usage-limit suspension, or the authentication hold after an expired worker login is renewed, without restarting the daemon |
 
 Use these instead of editing labels or board columns by hand. They sign their audit comment with a **subscriber name** (`--subscriber`, else `FABRIK_SUBSCRIBER`, else `CLAUDE_TOPIC`, else the OS username), so they work without configuration; they refuse only where no name resolves at all (for example a container with no OS user, fixed by setting `FABRIK_SUBSCRIBER`), and the read tools work regardless. Each refusal carries the item's current state, so relay that rather than retrying.
 

@@ -1539,6 +1539,7 @@ FABRIK_USER=my-personal-username
 | `--review-wait-timeout` | Minutes to wait for all requested PR reviewers before advancing (0 = use default of 15; also `FABRIK_REVIEW_WAIT_TIMEOUT`) | `0` (15 min) |
 | `--max-review-cycles` | Maximum number of review-and-fix cycles per issue (0 = use default of 5; also `FABRIK_MAX_REVIEW_CYCLES`) | `0` (5 cycles) |
 | `--ci-wait-timeout` | Minutes of CI *inactivity* (no observable progress) before pausing — not total CI wait time; a suite that keeps reporting fresh check-run activity waits indefinitely, however long it takes (0 = use default of 30; also `FABRIK_CI_WAIT_TIMEOUT`; ADR-1410) | `0` (30 min) |
+| `--claude-auth-probe-interval` | Minutes between probe invocations while the [Claude authentication hold](#claude-authentication-hold) stands (0 = use default of 5; also `FABRIK_CLAUDE_AUTH_PROBE_INTERVAL`; #2642) | `0` (5 min) |
 | `--merge-state-unknown-timeout` | Minutes a PR's merge state may stay continuously unknown (GitHub reports `mergeable` null or `mergeable_state` `unknown`) at the merge gate before the item is paused with a comment naming what GitHub kept returning and the check-run state. Counted per PR head from the first observation by this process, so a restart restarts it; much shorter than `--ci-backstop-timeout` on purpose (0 = use default of 30; also `FABRIK_MERGE_STATE_UNKNOWN_TIMEOUT`; ADR-2302) | `0` (30 min) |
 | `--ci-backstop-timeout` | Absolute cap in minutes on how long an item may sit in `fabrik:awaiting-ci` under any classification (time spent paused does not count, and an item just resumed gets the full window), bounding per-poll cost independent of CI duration — sized much larger than `--ci-wait-timeout` on purpose (0 = use default of 240 = 4h; also `FABRIK_CI_BACKSTOP_TIMEOUT`; ADR-1410) | `0` (240 min / 4h) |
 | `--stall-threshold` | Minutes an item may show no observable progress (no worker activity, no status or label change) before the [`fabrik mcp`](#overseer-tools-fabrik-mcp) overseer tools classify it `stalled` (0 = use default of 30; also `FABRIK_STALL_THRESHOLD`; `fabrik_board` can override it per call). Reporting only — it changes nothing the engine does | `0` (30 min) |
@@ -1639,6 +1640,7 @@ The flag/env suggestion is derived mechanically from Fabrik's snake_case (`confi
 | `FABRIK_REVIEW_WAIT_TIMEOUT` | *(no config.yaml key)* | Minutes to wait per review cycle at the review gate (whether waiting for requested reviewers to submit or for at least one review to exist), counted from the newer of the gate starting to wait and the latest commit pushed to the PR, before pausing with `fabrik:awaiting-input` (positive integer; invalid or unset values default to 15) | `15` |
 | `FABRIK_MAX_REVIEW_CYCLES` | *(no config.yaml key)* | Maximum number of review re-invocation cycles per issue before pausing with `fabrik:awaiting-input` (positive integer; invalid or unset values default to 5) | `5` |
 | `FABRIK_CI_WAIT_TIMEOUT` | *(no config.yaml key)* | Minutes of CI *inactivity* before pausing with `fabrik:awaiting-input` — not total CI wait time (positive integer; invalid or unset values default to 30). See [§3 CI Gate](#ci-gate-and-ci-fix-workflow) and ADR-1410. | `30` |
+| `FABRIK_CLAUDE_AUTH_PROBE_INTERVAL` | *(no config.yaml key)* | Minutes between probe invocations while the Claude authentication hold stands (positive integer; invalid or unset values default to 5). See [Claude Authentication Hold](#claude-authentication-hold). | `5` |
 | `FABRIK_MERGE_STATE_UNKNOWN_TIMEOUT` | *(no config.yaml key)* | Minutes a PR's merge state may stay continuously unknown at the merge gate before the item is paused (positive integer; invalid or unset values default to 30). See [Timeout Configuration](#timeout-configuration-adr-1410-liveness-not-elapsed-time) and ADR-2302. | `30` |
 | `FABRIK_CI_BACKSTOP_TIMEOUT` | *(no config.yaml key)* | Absolute cap in minutes on how long an item may sit in `fabrik:awaiting-ci` under any classification, independent of CI duration (positive integer; invalid or unset values default to 240 = 4h). See [§3 CI Gate](#ci-gate-and-ci-fix-workflow) and ADR-1410. | `240` |
 | `FABRIK_POST_PUSH_DWELL` | *(no config.yaml key)* | Seconds to wait after a PR force-push before clearing the CI gate as "no CI configured" (non-negative integer; `0` or unset uses the default of 90; negative values default to 90). Prevents premature gate-clear during the post-push window when GitHub has not yet computed mergeability or started CI for the new SHA. | `90` |
@@ -4179,7 +4181,7 @@ added after it:
 | `review-authority:authoritative` | Override the stage's configured `review_authority` to `authoritative` for this issue only. Only meaningful alongside `wait_for_reviews: true`. See [Authoritative Mode](#authoritative-mode). |
 | `expected-reviewers:none` | Override the stage's configured `expected_reviewers` to none for this issue only. Only meaningful alongside `wait_for_reviews: true`. See [Declaring Expected Reviewers](#declaring-expected-reviewers). |
 | `expected-reviewers:declared` | Override `expected_reviewers` to a fixed synthetic reviewer for this issue only; testing/e2e use — never posts a real review. Only meaningful alongside `wait_for_reviews: true`. See [Declaring Expected Reviewers](#declaring-expected-reviewers). |
-| `fabrik:clear-claude-limit` | Clear an active account-wide Claude usage-limit hold without restarting the engine. Apply to *any* open board item — it does not need to be one already carrying `fabrik:claude-limit`, since the usage-limit hold is account-wide, not per-issue. Read and consumed on the next poll: clears the usage-limit hold immediately and removes itself. See [Claude Usage-Limit Hold](#claude-usage-limit-hold). |
+| `fabrik:clear-claude-limit` | Clear an active account-wide Claude usage-limit hold — and the [Claude authentication hold](#claude-authentication-hold) — without restarting the engine. Apply to *any* open board item — it does not need to be one already carrying `fabrik:claude-limit`, since the usage-limit hold is account-wide, not per-issue. Read and consumed on the next poll: clears the usage-limit hold immediately and removes itself. See [Claude Usage-Limit Hold](#claude-usage-limit-hold). |
 
 Model label precedence: `model:<name>` label > stage YAML `model` field > default.
 
@@ -4568,6 +4570,8 @@ Daemon version and uptime; time since the last poll attempt and the last success
 | `next_due_at`, `backing_off`, `backoff_reason` | when the engine itself expects the next poll. It is later than the interval when the engine is deliberately slowing down: `idle` (idle back-off, up to 5 min, or 60 min while webhooks are healthy), `graphql` (low GraphQL budget) or `rest` (REST budget exhausted until its reset) |
 | `overdue`, `overdue_after_seconds`, `overdue_cause`, `blocked_seconds` | the verdict. **Overdue** means a poll has been in progress for longer than **2 × `interval_seconds`** (`poll-in-progress`), or no poll has started within 2 × `interval_seconds` of `next_due_at` (`no-poll-started`). The multiplier K = 2 is fixed, not configurable. Measuring from `next_due_at` means a deliberate back-off is not reported as a stall. `"unknown"`, never `false`, when the interval or the baseline is unknown |
 
+**`claude_auth_hold`** is present only while the [Claude authentication hold](#claude-authentication-hold) stands: `{held, since, next_probe_at}`. While it is present Fabrik starts no Claude work; the Warnings panel entry `claude_auth` names the worker profile to renew.
+
 **`forge_hold`** is present only while GitHub is unreachable: GitHub calls have failed on timeouts, connection errors or 5xx responses for a sustained stretch (at least 5 in a row spanning 2 minutes, with no call answered in between; a 4xx counts as answered). It carries `since`, `consecutive_failures` and `last_error`. While it is present Fabrik starts no new model work (stage runs, comment passes, review/CI-fix/rebase re-invocations, merge-train conflict resolution); workers already running are left alone. The hold lifts as soon as any GitHub call gets an answer (a success, a 4xx, a rate limit or a GraphQL error; a cancelled or locally failed request is not an answer and is ignored), and the Warnings panel entry `forge_unreachable` is resolved. A stage whose lock label cannot be written is likewise not started: it is retried on the next poll without counting against `max_retries`.
 
 **`channel`** is present when the daemon runs the channel push (#2484): `{"ready": bool}`. `ready` is `false` while a freshly started daemon is warming - events about changes made while it was down are held until the board is populated and the restart catch-up has been queued to every subscriber, which can take over a minute after a restart - and `true` once that has happened. A client that needs every such event waits for `true` rather than a fixed time.
@@ -4642,7 +4646,7 @@ Every action first resolves the issue to exactly one item the daemon manages (`o
 | `fabrik_set_blocked_by(issue, add, remove)` | Orders work: adds and removes `blockedBy` edges on one issue, so it waits for other issues. Each blocker is `owner/repo#N`, or a bare `N` meaning **the target's** repo (not the daemon's); a blocker may be in another repo and may already be closed. Set the edges **before** giving the item an autonomy label or a pipeline column, or Fabrik may run ahead of the intended order. Every guard is evaluated for every requested edge before anything is written, and each edge is reported on its own as `applied` or `noop` (adding an edge the daemon already has, or removing one it does not have, is a no-op, not an error: judged against the daemon's **cached** edges, not a live read). The daemon's cache is updated at once, so `fabrik_status` shows the change without a refetch. **It starts no work, moves no column and never adds or removes `fabrik:blocked`**: the engine's own dependency check decides that from a live read on the item's next evaluation, so an item that loses its last blocker is released on a following poll. One audit comment names the subscriber and the edges added and removed; nothing is posted when nothing was written. If GitHub fails part-way, the edges already written stay, the comment says the change was only partially applied, and the error lists what was and was not applied. | the target is closed, a pull request or not on the board; a blocker does not resolve to an issue (a pull request is refused); an issue would block itself; an add would **close a cycle** among the cached edges; a cycle check would need an edge the daemon does not know — an issue it does not track, or one it has never fetched, which includes a card parked in an unmanaged column (the refusal names it; retry once the daemon has fetched it) — or the target's own edges are unknown when you ask to remove one; a blocker appears in both `add` and `remove`; or both lists are empty. A refusal carries the current state and writes nothing. |
 | `fabrik_set_autonomy(issue, autonomy)` | Makes the item's autonomy exactly `cruise`, `yolo` or `none`: setting one removes the other label (otherwise cruise would silently win). Decided from a live label read (a failed read refuses). Already in the requested state: reported, nothing written, no comment. | the issue is not managed or is closed. **`yolo` auto-merges the PR when Validate completes** and the result says so; `cruise` never merges. Labels are added before the other is removed, so a partial failure leaves the more conservative mode, and a partial failure is still audited (the comment says the autonomy change was only partially applied). |
 | `fabrik_revalidate(issue)` | Applies `fabrik:revalidate`: the engine clears the Validate completion and CI labels and re-dispatches Validate on a following poll (deferred until an in-flight Validate worker exits; the result says so). | the item is not in the `Validate` column (live-confirmed), already carries `fabrik:revalidate`, or is **paused or awaiting input** (labels are re-read live, so a pause the daemon has not seen yet still refuses). |
-| `fabrik_clear_claude_limit()` | Applies `fabrik:clear-claude-limit` to one managed open issue, and the engine clears the **account-wide** usage-limit hold on its next poll. The daemon picks the issue — one already carrying `fabrik:claude-limit` first, else the lowest-numbered — and names it in the result and in the audit comment. | no usage-limit hold is active, or there is no managed open issue to carry the label. A clear request already pending is reported, not repeated. |
+| `fabrik_clear_claude_limit()` | Applies `fabrik:clear-claude-limit` to one managed open issue, and the engine clears the **account-wide** usage-limit hold and/or [authentication hold](#claude-authentication-hold) on its next poll. The daemon picks the issue — one already carrying `fabrik:claude-limit` first, else the lowest-numbered — and names it in the result and in the audit comment. | neither hold is active, or there is no managed open issue to carry the label. A clear request already pending is reported, not repeated. |
 
 **What is deliberately not offered.** There is no tool that removes `fabrik:paused` / `fabrik:awaiting-input`, none that posts a free-form comment, none that moves an item backwards or more than one stage, none that adds or removes `fabrik:blocked` (`fabrik_set_blocked_by` changes the edges, never the label), none that pulls an item out of the pipeline into a parking column, and none that moves an item into a holding or cleanup column (Validate → Done is the PR merge). The only moves between columns are `fabrik_promote` (parking → pipeline), `fabrik_advance` (one stage forward) and `fabrik_move_parked` (parking → parking). A pause is lifted only by a **human comment made after the pause**; steering and answers to a pause stay as ordinary comments on the issue, which keeps them on the audit trail. That is also why `fabrik_revalidate` refuses a paused item — re-entering Validate would clear the pause as a side effect — and why a stale `fabrik:awaiting-input` is a bug to fix in the engine, not to work around with a tool. A paused Validate item is answered with a comment.
 
@@ -4681,7 +4685,7 @@ Every action first resolves the issue to exactly one item the daemon manages (`o
 | `remind_after` | 600–2592000 seconds, default **off**: re-send a still-pending `decision-pending` event to this subscription once per interval, marked `reminder` = `true` and carrying the original's attributes and comment link. The interval runs from the persisted time of the announcement or the previous reminder, never from daemon uptime, and only an attached session is reminded. A catch-up of the pending decision restarts the subscriber's clock, so an overdue reminder does not follow it immediately |
 | `subscriber` | override the resolved name |
 
-Scopes combine with AND; entries within one list with OR. Account-wide events (`claude-usage-limited`, `claude-usage-limit-lifted`, `daemon-*`, `pipeline-*`, `situation`) have no issue and ignore the issue, repo and milestone scopes. `fabrik_unsubscribe` takes the subscription `id` (from `fabrik_subscribe`'s response), or removes all of the subscriber's subscriptions when omitted.
+Scopes combine with AND; entries within one list with OR. Account-wide events (`claude-usage-limited`, `claude-usage-limit-lifted`, `claude-auth-failed`, `claude-auth-restored`, `daemon-*`, `pipeline-*`, `situation`) have no issue and ignore the issue, repo and milestone scopes. `fabrik_unsubscribe` takes the subscription `id` (from `fabrik_subscribe`'s response), or removes all of the subscriber's subscriptions when omitted.
 
 **When the server and the daemon are different builds.** The daemon upgrades itself; `fabrik mcp` keeps running as long as your Claude session, so the two are often different builds. Fabrik handles that on the daemon's side, so it works even for a server that is already running:
 
@@ -4726,6 +4730,7 @@ Scopes combine with AND; entries within one list with OR. Account-wide events (`
 | `children-spawned` | the item's scope grew: child issues were created | `children`, `count` |
 | `landing-verification-failed` | the credited PR did not merge; the issue was reopened | |
 | `claude-usage-limited`, `claude-usage-limit-lifted` | the account-wide Claude usage-limit hold began or ended | `until` |
+| `claude-auth-failed`, `claude-auth-restored` | the account-wide [Claude authentication hold](#claude-authentication-hold) began or ended (one pair per episode) | `episode`, `next_probe_at` |
 | `daemon-unreachable`, `daemon-reachable` | emitted by `fabrik mcp` itself when the daemon connection stays down more than 10 s and when it recovers | `error` / `down_for_seconds` |
 | `pipeline-stalled`, `pipeline-resumed` | the pipeline stopped moving, and recovered. Account-wide and immediate, one pair per episode. **Poll scope** (`scope` = `poll`): the poll is overdue (see `fabrik_health` above) — the poll loop is judged on its own goroutine, so a blocked poll is still detected — and `pipeline-resumed` fires when the poll completes or starts again. **Forge scope** (`scope` = `forge`, `cause` = `forge-unreachable`): the forge-unreachable hold in `fabrik_health` engaged; `pipeline-resumed` fires when a GitHub call is answered again. **Merge-train scope** (`scope` = `merge-train`): a (repo, base) partition has queued members, no run, no intentional hold and has been queued for longer than 2 × the poll interval; resolved when a run starts or the members leave Queued. Not raised inside the infra-abandon cooldown, while merge_train is off, or while the engine is deliberately backing off. Each carries its own cause, so the poll cause is stated once here and not repeated on every affected item. Detection latency is at most 2 × interval plus the 30 s deriver tick. A stall episode is in memory only: a restarted daemon that is still stalled raises a fresh `pipeline-stalled` | `scope`, `cause` (`poll-in-progress`, `no-poll-started`, or for a partition `poll-overdue`, `infra-abandon-cooldown`, `merge-train-idle`), `interval_seconds`, `blocked_seconds`, `overdue_after_seconds`, `step` (poll scope, when known); `partition`, `members`, `oldest_queued_seconds`, `idle_reason` (merge-train scope) |
 | `retry-starved`, `retry-resumed` | a stage retry the engine scheduled (after a kill, an incomplete run, or a Claude usage-limit hold) became due and has not been dispatched `--retry-starved-threshold` minutes later (default 5, never below 2 × the poll interval; measured from the later of the due time and the usage-limit lift). One `retry-starved` per episode, and one `retry-resumed` when the item is finally dispatched, or when it stops waiting without a dispatch (`how` says which: `dispatched`, `closed`, `advanced`, `held` for a paused or blocked item, `gone`). A paused, blocked or awaiting-input item is not reported. Item-scoped and immediate. An episode is in memory only | `cause` (`wall-time-kill`, `inactivity-kill`, `max-turns`, `api-error`, `resume-failure`, `tools-denied`, `incomplete`, `claude-usage-limit`, `error`), `due_at`, `starved_seconds`, `reason` (`no worker slot`, `poll overdue`, `unknown`), `slots_in_use` and `slots_max` (for `no worker slot`) |
@@ -4881,6 +4886,8 @@ environment unchanged, overriding the scrub for only those names:
 ```
 FABRIK_ANTHROPIC_ENV_PASSTHROUGH=CLAUDE_CODE_USE_BEDROCK,ANTHROPIC_AWS_API_KEY
 ```
+
+**`CLAUDE_CODE_OAUTH_TOKEN` is scrubbed too.** The token `claude setup-token` prints is the way to keep an unattended daemon logged in, but `CLAUDE_CODE_OAUTH_TOKEN` is in the scrubbed namespace, so exporting it to the daemon does nothing for workers unless you also name it here: `FABRIK_ANTHROPIC_ENV_PASSTHROUGH=CLAUDE_CODE_OAUTH_TOKEN`. The [Claude Authentication Hold](#claude-authentication-hold) warning repeats this.
 
 Bedrock and Vertex are examples of a growing list — Claude Code has at least
 seven `CLAUDE_CODE_USE_*` provider selectors today, not just these two — so treat
@@ -5275,6 +5282,48 @@ three paths above), a per-poll settle scan removes `fabrik:claude-limit` from ev
 issue that still carries it — not only from the issue that happens to be dispatched next.
 See the `fabrik:claude-limit` troubleshooting note above for the per-issue label/comment
 behavior layered on top of this account-wide gate.
+
+### Claude Authentication Hold
+
+When the Claude login your workers use has expired (or was revoked or never made), every
+invocation fails with `authentication_failed` and nothing you configure per issue can fix
+it. Fabrik used to treat that like a transient API error and retry it forever — two items once
+looped for about 13 hours — so it now stops instead:
+
+- The first invocation that reports `authentication_failed` suspends **all** Claude dispatch
+  account-wide: stage runs, comment reviews, review/CI-fix/rebase re-invocations and merge-train
+  conflict resolution. Workers already running are left alone.
+- Nothing is charged: the failed invocation does not count against `max_retries`, and no item is
+  paused, labelled `stage:<name>:failed`, labelled or commented on.
+- The **Warnings panel** gets a `claude_auth` entry naming the Claude profile your workers run
+  under (the path and where it came from — flag, environment, `.env` or config — or "the default
+  profile") and the fix. Renew **that** profile, not your interactive login:
+
+  ```
+  CLAUDE_CONFIG_DIR=/path/to/worker-profile claude auth login
+  ```
+
+  For an unattended daemon you can run `claude setup-token` and give the daemon
+  `CLAUDE_CODE_OAUTH_TOKEN`. Fabrik scrubs that variable from workers, so you must also list it in
+  `FABRIK_ANTHROPIC_ENV_PASSTHROUGH` (see [Anthropic Auth Namespace Scrub](#anthropic-auth-namespace-scrub--apikeyhelper-refusal)).
+- `fabrik_health` carries `claude_auth_hold` (`held`, `since`, `next_probe_at`) while it stands,
+  `fabrik_situation` lists a `claude-auth-failed` anomaly (so it never says nothing needs you), and
+  channel subscribers get one account-wide `claude-auth-failed` event, then one `claude-auth-restored`
+  when it lifts.
+
+The hold lifts without a restart:
+
+1. **Automatically, by a probe.** Every `--claude-auth-probe-interval` minutes (default 5) one real
+   invocation is let through (logged as `[claude-auth] …`). If it authenticates the hold lifts, the
+   panel entry resolves and the items it held run on the next poll. If it fails again the hold stands
+   and the next probe is one interval later. Other workers' successes never lift it.
+2. **On operator request**, by applying `fabrik:clear-claude-limit` to any open board item or calling
+   `fabrik_clear_claude_limit` — the same label and tool that clear a usage-limit hold clear this one
+   too. Use it right after you renew the login instead of waiting for the probe.
+
+The hold is held in memory only: after a daemon restart, the first failing invocation re-establishes
+it. It is independent of the [usage-limit hold](#claude-usage-limit-hold); both can be active. 5xx and
+overloaded API errors and 429 usage limits behave as before.
 
 ---
 
@@ -9805,6 +9854,8 @@ each discover the limit once.
 
 ### 7.3a Transient `api_error` Exemption
 
+**Authentication failures are not transient (#2642, ADR 2642):** an `api_error` whose structured `error` is `authentication_failed` is claimed by `classifyAuthFailure` before this classifier and holds dispatch account-wide — see §7.3f.
+
 **Scope (#1811, ADR-1811):** this section covers `api_error` exits whose `api_error_status` is **not**
 429. An `api_error` carrying `api_error_status == 429` is a session/usage limit — account-wide, not
 per-invocation — and is claimed by `classifyUsageLimitExit` first, taking §7.3's path (label,
@@ -10212,6 +10263,82 @@ small file reads and, at most once per tool per daemon lifetime, a version-check
 See §1.4's `fabrik:toolchain-stale` row, `docs/stage-lifecycle.md`'s "Toolchain Declaration Drift
 Detection (Worktree)", and [ADR-1786](../adrs/1786-toolchain-declaration-drift-detection.md).
 
+### 7.3f Claude Authentication Hold (#2642)
+
+An expired, revoked or missing worker login makes every invocation end with `terminal_reason: "api_error"`
+and the structured `error` value `authentication_failed`. Before #2642 that was a transient `api_error`
+(§7.3a): uncharged and retried on cooldown with no bound, so two items looped about 13 hours
+(~150 invocations) while `fabrik_situation` reported `nothing_needs_you: true` (community report #2632).
+An authentication failure is account-wide and only an operator can fix it, so it now suspends dispatch
+the way the usage-limit hold (§7.3) does, but with **no deadline**. ADR 2642.
+
+**Classification (`engine/claude_auth_classify.go`).** `classifyAuthFailure` runs in `interpretClaudeResult`
+after `classifyUsageLimitExit` and before `classifyAPIErrorExit`, so a 429 can never read as auth and the
+generic fall-through's resume-failure counter is never touched (ADR-1414). It returns `claudeerr.AuthFailedError`,
+a type distinct from `UsageLimitError` and `APIErrorExit` (ADR-1458 made the latter per-invocation, which is
+exactly the wrong model). Structural only, in order: (1) the result object's `error` field
+(`claudeResponse.Error`, a `lenientString` so a mistyped value cannot discard the result); (2) the top-level
+`error` key of any `assistant` or `result` stream line (a JSON key lookup; message content is never read) — a
+live capture against an empty `CLAUDE_CONFIG_DIR` (`engine/testdata/auth_failed_not_logged_in_stream.jsonl`)
+shows the CLI puts `"error":"authentication_failed"` on the **assistant** line and only `api_error` on the
+result line, exit status 1; (3) **only when no structured `error` appears anywhere in the stream**, the CLI's
+own `result` text ("Failed to authenticate", "login reached its time limit", "Not logged in"), and only for an
+`is_error` result with `num_turns <= 1`. A different structured `error` value (for example `rate_limit`)
+stops the fallback. The real-work guard of the other classifiers applies (`invocationGuardUsage`). The same
+classifier also runs on the clean-exit path (`!completed && resp.IsError`).
+
+**The hold (`engine/claude_auth_hold.go`).** `Engine.claudeAuth` (mutex-guarded, in memory only): `since`,
+`nextProbeAt`, a probe-in-flight claim with a 30-minute staleness bound, and an episode counter. A restart
+loses it; the first failing invocation re-establishes it. `observeAuthOutcome` is the only place it is
+activated, re-asserted, lifted or released, called after each Claude invocation at the four sites. It is independent
+of the usage-limit hold; both can stand together and lifting one does not lift the other.
+
+**Gates (all four invocation sites).** Pre-lock, read-only gates avoid hours of lock and worktree churn:
+`dispatchCandidates` (not for cleanup stages; when a probe is due only the first candidate of the poll is
+admitted), `recordAuthHoldCooldown` at the top of `processCommentsClassified`, and `authHoldReinvokeRefused` in
+`dispatchReinvoke`. Each records a `retry-backoff` admission cooldown until `nextProbeAt` (ADR-2407, ADR-2232)
+and the reinvoke refunds its cycle (`didNotRunAuthHold`, ADR-1812). The innermost gate, `claudeAuthGate`,
+sits immediately before the invocation in `runInvocationWithExtension`, `runCommentExtensionLoop` and
+`resolveConflictWithClaude`; it is the only place the probe is claimed, so a skipped dispatch cannot leak the
+claim. A refusal there is `AuthFailedError{Held: true}`, which never re-activates or extends the hold; in the
+merge train it is `errAuthHeldNotAttempted`, read by `trainCancelled` as uncharged "not attempted" (no
+ejection, no `recordTrial`, no bisect fallback). Workers already running are not cancelled.
+
+**What an authentication failure does not do.** `handleAuthFailedExit` records `StageAttempted` and an admission
+cooldown until the next probe, and nothing else: no `StageRetryIncremented`, no `stage:<name>:failed`, no
+`fabrik:paused`, no label, no comment, no status line. The comment path has its own arm ahead of
+`checkNoOpCommentCycle` / `checkCommentBreaker`, so neither breaker is charged.
+
+**Lift.** (1) *Half-open probe:* once `nextProbeAt` (`--claude-auth-probe-interval`, `FABRIK_CLAUDE_AUTH_PROBE_INTERVAL`,
+minutes, default 5) passes, exactly one real invocation is admitted at the innermost gate. It lifts the hold if it
+reached the model (success, completed, turn limit, usage limit, tool denial); an authentication failure again
+re-asserts it and moves `nextProbeAt` one interval on (logged); any other outcome (network, 5xx, kill) is
+inconclusive — the hold stands and the probe is deferred one interval. A success from a worker that was **not**
+the probe never lifts the hold, so a worker that began before it cannot undo it. The probe spends one real
+stage or comment run rather than a separate `claude -p` spawn: it needs no new invoker interface or goroutine,
+goes through the worker's own environment and scrub, and its cost is about zero when it fails. (2) *Operator
+override:* the existing `fabrik:clear-claude-limit` label and `fabrik_clear_claude_limit` tool also clear this
+hold (the action is refused only when neither hold is active and names which it cleared). On any lift the panel
+entry is resolved, the items the hold put on cooldown are re-admitted through `requeueDeferredDispatch`, and a
+`claude-auth-restored` event is published.
+
+**Operator surfaces.** *Panel:* `warnings.Report` type `claude_auth`, subject `account`
+(key `claude_auth:account`): the worker profile from `claudeprofile.Current()` (path and the source that
+supplied it, or "the default profile"), `CLAUDE_CONFIG_DIR=<path> claude auth login` (plain `claude auth login`
+for the default), and, for unattended daemons, `claude setup-token` plus `CLAUDE_CODE_OAUTH_TOKEN` — which Fabrik
+scrubs from workers (ADR-1346), so the text states it must also be listed in `FABRIK_ANTHROPIC_ENV_PASSTHROUGH`. The
+fingerprint is the profile only. *Health:* `fabrik_health.claude_auth_hold` `{held, since, next_probe_at}`,
+present only while held. *Situation:* an anomaly of kind `claude-auth-failed` (scope `account`), so
+`nothing_needs_you` is false. *Channel:* account-wide, immediate `claude-auth-failed` / `claude-auth-restored`,
+one pair per episode (`checkClaudeAuth`, edge-detected on the consumer goroutine; episode-unique dedup keys; an
+open episode is part of the catch-up snapshot). The usage-limit hold is not converted to an anomaly.
+
+**Unchanged.** 5xx and overloaded `api_error` (§7.3a) and the 429 usage-limit path (§7.3) behave as before.
+Seams (per Engine): `SetClaudeAuthHoldDisabledForTest` (the neutralisation: classification still returns the
+type but the hold and its gates are inert, which reproduces the #2632 loop), `SetClaudeAuthProbeIntervalForTest`.
+Tests: `engine/claude_auth_test.go`, `engine/claude_auth_hold_test.go`, `engine/claude_auth_stage_test.go`, sim twin
+`tests/sim/claude_auth_hold_test.go`.
+
 ### 7.4 Multi-Instance Lock Protocol
 
 Per [ADR-007](../adrs/007-label-based-locking.md):
@@ -10460,7 +10587,7 @@ A detected stall still applies `StageRetryIncremented` and counts against `MaxRe
 
 ### 7.11 Stale Warning Sweep
 
-`.fabrik/warnings.json` (`warnings/warnings.go`, ADR-052) backs the TUI's Warnings panel. Several
+`.fabrik/warnings.json` (`warnings/warnings.go`, ADR-052) backs the TUI's Warnings panel. (The `claude_auth:account` entry of §7.3f is recorded while the Claude authentication hold stands and resolved when it lifts.) Several
 engine-side detectors record an entry when a condition is true and clear it via `warnings.Clear` when
 the *same* re-checked subject's condition resolves — but a subject that stops being checked at all (a
 repo leaves the board, a stage is renamed or its YAML deleted) never revisits the `Clear` branch, so its
@@ -10828,6 +10955,7 @@ Seams (per-Engine): `SetStageDispatchCapDisabledForTest`, `SetUnchangedInputExem
 | `blocker-cleared` | the `fabrik:blocked` removal delta (the push-unblock path and the `checkDependencies` defense-in-depth path, see the `fabrik:blocked` label row) | per dependent issue |
 | `children-spawned` | `spawnChildren`, after every child is created, wired and `fabrik:children-spawned` applied (§6.7) | `children`, `count` |
 | `landing-verification-failed` | the `fabrik:landing-verification-failed` label delta (`failLandingVerification`, §6.19) | |
+| `claude-auth-failed`, `claude-auth-restored` | the edge of the Claude authentication hold (§7.3f, #2642), checked on the consumer's tick; one pair per episode with episode-unique dedup keys, and an open episode is part of the catch-up snapshot | account-wide and immediate; `episode`, `next_probe_at` |
 | `claude-usage-limited`, `claude-usage-limit-lifted` | the edge of `claudeUsageLimitedUntilTime` (§7.3), checked on `activateClaudeUsageLimit`/`clearClaudeUsageLimit` and on the ticker, so a usage-limit hold that simply expires is also reported | account-wide: no issue or repo; they ignore repo/issue/milestone scopes and reach every subscriber whose event filter admits them |
 | `pipeline-stalled`, `pipeline-resumed` | `engine/channel_pipeline.go` (#2124, ADR 2124), `checkPipeline` from the deriver's ticker, on the consumer goroutine — independent of the poll loop, so a blocked poll is still seen (FR-012). **Poll scope** (`scope=poll`): the §7.13 overdue verdict turns true (`pipeline-stalled`, `cause` `poll-in-progress` or `no-poll-started`, `interval_seconds`, `blocked_seconds`, `overdue_after_seconds`, `step` when a poll is running and the step is known) and ends (`pipeline-resumed`) when the verdict clears or the health mirror's `stall_epoch` — bumped by `beginPoll`/`endPoll` whenever they close an overdue interval — moved, which catches an episode that ended and restarted between two ticks. **Merge-train scope** (`scope=merge-train`, `partition`, `members`, `oldest_queued_seconds`, `idle_reason`): a partition meets the §7.13 stall condition; resolved when a run starts (active run), the members leave Queued, or the partition disappears. A partition stall is published even while the poll stall is open; the poll event carries the poll cause, the partition event its own | account-wide and immediate: no issue, they ignore repo/issue/milestone scopes. Dedup keys `pipeline-stalled:<scope>:<anchor RFC3339Nano>:<seq>` (and `pipeline-resumed:…` with the same suffix) are unique per episode — the anchor is the poll's start (or missed due time) or the partition's oldest queued time, `seq` a per-process episode counter — because the hub persists dedup keys and a static key would swallow every later episode. Episode memory is in memory only: a restarted daemon that is still stalled re-raises. Detection latency is at most K × interval plus the 30 s tick |
 | `retry-starved`, `retry-resumed` | `engine/channel_anomaly.go` (#2170, ADR 2170), `checkAnomalies` from the deriver's ticker and drain. `finalizeStageOutcome`'s retry branch (and the usage-limit short-circuit) calls the `emitRetryScheduled` hook with the cause and a due time stamped from `e.now()` (`e.now() + stageRetryBackoff()`, or the hold end), because `LastAttemptAt` is wall-clock and `CooldownAt` is consumed on admission (ADR 2096). `dispatchCandidates` calls `emitDispatchDeferred` where it logs `deferred dispatch`. An open fact becomes an episode when `now - max(due, last usage-limit lift) >= threshold` with no worker; reason is `no worker slot` (a deferral recorded since due, or the general pool full; `slots_in_use`/`slots_max`), else `poll overdue` (§7.13 verdict), else `unknown`. A fact that was never announced is dropped silently when the item is paused, blocked, awaiting input or done, left the stage or closed; an announced episode always closes with `retry-resumed`, whose `how` meta is `dispatched` when a worker enters and otherwise `closed`, `advanced`, `held` or `gone`. A deferral explains `no worker slot` only while it keeps recurring (recorded no earlier than the due time and within `max(3 × poll, 2 min)` of the check) | item-scoped, immediate; dedup keys `retry-starved:<ref>:<due RFC3339Nano>:<seq>` and `retry-resumed:…` are unique per episode. In memory only. Reinvoke and comment-review dispatches and cooldown holds (`dep-blocked`, `feedback-pending`, `review-blocked`) are not stage retries and are not reported here |

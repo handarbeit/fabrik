@@ -277,8 +277,8 @@ func toolDefs() []map[string]any {
 		},
 		{
 			"name": ToolClearClaudeLimit,
-			"description": "Clear an active account-wide Claude usage-limit hold without restarting the daemon, by applying fabrik:clear-claude-limit to one managed open issue (the daemon picks it: one already carrying fabrik:claude-limit first, else the lowest-numbered, and names it in the result and its audit comment). " +
-				"Refused when no usage limit is active. The hold is account-wide, so the chosen issue is only the carrier of the label. Posts a Fabrik audit comment on that issue naming the requesting subscriber. Needs a subscriber name (defaults to the OS username).",
+			"description": "Clear an active account-wide Claude usage-limit hold and/or Claude authentication hold (an expired worker login, #2642) without restarting the daemon, by applying fabrik:clear-claude-limit to one managed open issue (the daemon picks it: one already carrying fabrik:claude-limit first, else the lowest-numbered, and names it in the result and its audit comment). " +
+				"Refused when neither hold is active. The hold is account-wide, so the chosen issue is only the carrier of the label. Posts a Fabrik audit comment on that issue naming the requesting subscriber. Needs a subscriber name (defaults to the OS username).",
 			"inputSchema": obj(map[string]any{}),
 			"annotations": action(true),
 		},
