@@ -473,7 +473,7 @@ mutate "the review decision filters before collapsing, so a dismissal is skipped
 
 mutate "the unpaged thread reader is never applied, so the first-page-of-50 view cannot be reproduced" \
   'TestReviewThreadReader_PagedAndUnpaged' \
-  'review_threads.go::s{if !s\.unpagedThreadReader \{\n\t\treturn nil, 0}{if true {\n\t\treturn nil, 0}'
+  'review_threads.go::s{if !s\.unpagedThreadReader \{\n\t\treturn nil, 0}{if true \{\n\t\treturn nil, 0}'
 
 mutate "a non-canonical issue state is stored verbatim" \
   'TestSeedRefusesNonCanonicalState' \
