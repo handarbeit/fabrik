@@ -262,12 +262,19 @@ func (c *Client) FetchPRReviewDecision(owner, repo string, prNumber int) (string
 }
 
 // fetchPRReviewThreadsQuery is the GraphQL query used by FetchPRReviewThreads.
+// It reads the first page of 50 threads; later pages come from
+// fetchNodeReviewThreadsQuery (see review_threads.go).
 const fetchPRReviewThreadsQuery = `
 query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
+      id
       reviewThreads(first: 50) {
         totalCount
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
         nodes {
           id
           isResolved
@@ -277,7 +284,12 @@ query($owner: String!, $repo: String!, $number: Int!) {
           originalLine
           comments(first: 20) {
             totalCount
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
+              id
               author { __typename login }
               body
               createdAt
@@ -301,27 +313,18 @@ query($owner: String!, $repo: String!, $number: Int!) {
 // prior finding was addressed, not just that it was. See
 // adrs/1497-pruefer-prior-review-thread-context.md.
 //
-// Threads are capped at 50 (GraphQL's reviewThreads(first: 50), matching the
-// existing fetchItemDetailsQuery fragment's ceiling) and comments per thread
-// at 20; neither is paginated. A PR with more threads than that loses the
-// excess at this layer — out of scope for the caller's own prompt-level cap
-// (a much smaller number) — but not silently: the second return value,
-// threadsTruncated, is set from the reviewThreads connection's totalCount so
-// a caller can say so rather than presenting a partial thread list as
-// complete, mirroring PRReviewThread.CommentsTruncated's per-thread signal
-// for the same "tell the reviewer/log rather than silently drop" pattern.
-// Nodes arrive in the connection's default (creation) order with no orderBy
-// argument to bias toward unresolved threads, so on a truncated fetch the
-// dropped threads are the newest — disproportionately likely to be OPEN.
+// Threads and each thread's comments are paged (ADR 2645, which amends ADR
+// 1497): a first page of 50 threads, then pages of 100 following
+// pageInfo, up to maxReviewThreadsFetched threads and maxThreadCommentsFetched
+// comments per thread. A failed later page is an error, never a short list;
+// Pruefer's caller degrades to a cold review on error (ADR 1497).
 //
-// comments(first: 20) has no orderBy argument — GitHub's schema doesn't
-// expose one for PullRequestReviewThread.comments (confirmed via
-// introspection), so which 20 of a longer thread are returned relies on the
-// connection's own default order, not something this query can pin
-// explicitly. Observed behavior returns them oldest-first (thread creation
-// order), which is what CommentsTruncated's doc comment and callers'
-// omission notes assume; if GitHub ever changes that default, the "oldest
-// 20" framing here would need revisiting.
+// The second return value, threadsTruncated, is true only when the thread
+// bound was reached with threads unread — the unread threads are the newest,
+// since GitHub returns threads oldest-first with no ordering argument.
+// PRReviewThread.CommentsTruncated is likewise true only when the per-thread
+// comment bound was reached. The returned slice is stable-sorted unresolved
+// first, so any later trimming keeps unresolved threads.
 //
 // Returns an error (not an empty slice) when the query resolves with no
 // pullRequest node, matching FetchPRReviewDecision's convention.
@@ -336,28 +339,8 @@ func (c *Client) FetchPRReviewThreads(owner, repo string, prNumber int) ([]PRRev
 		Data struct {
 			Repository struct {
 				PullRequest *struct {
-					ReviewThreads struct {
-						TotalCount int `json:"totalCount"`
-						Nodes      []struct {
-							ID           string `json:"id"`
-							IsResolved   bool   `json:"isResolved"`
-							IsOutdated   bool   `json:"isOutdated"`
-							Path         string `json:"path"`
-							Line         *int   `json:"line"`
-							OriginalLine *int   `json:"originalLine"`
-							Comments     struct {
-								TotalCount int `json:"totalCount"`
-								Nodes      []struct {
-									Author *struct {
-										Typename string `json:"__typename"`
-										Login    string `json:"login"`
-									} `json:"author"`
-									Body      string `json:"body"`
-									CreatedAt string `json:"createdAt"`
-								} `json:"nodes"`
-							} `json:"comments"`
-						} `json:"nodes"`
-					} `json:"reviewThreads"`
+					ID            string           `json:"id"`
+					ReviewThreads reviewThreadConn `json:"reviewThreads"`
 				} `json:"pullRequest"`
 			} `json:"repository"`
 		} `json:"data"`
@@ -365,12 +348,18 @@ func (c *Client) FetchPRReviewThreads(owner, repo string, prNumber int) ([]PRRev
 	if err := c.graphqlRequest(query, vars, &result); err != nil {
 		return nil, false, fmt.Errorf("fetching PR #%d review threads: %w", prNumber, err)
 	}
-	if result.Data.Repository.PullRequest == nil {
+	pr := result.Data.Repository.PullRequest
+	if pr == nil {
 		return nil, false, fmt.Errorf("PR #%d not found in repository %s/%s", prNumber, owner, repo)
 	}
 
+	nodes, omitted, err := c.completeReviewThreads(pr.ID, pr.ReviewThreads, func(reviewThreadNode) bool { return true })
+	if err != nil {
+		return nil, false, fmt.Errorf("fetching PR #%d review threads: %w", prNumber, err)
+	}
+
 	var threads []PRReviewThread
-	for _, n := range result.Data.Repository.PullRequest.ReviewThreads.Nodes {
+	for _, n := range nodes {
 		line := 0
 		if n.Line != nil {
 			line = *n.Line
@@ -378,12 +367,14 @@ func (c *Client) FetchPRReviewThreads(owner, repo string, prNumber int) ([]PRRev
 			line = *n.OriginalLine
 		}
 		t := PRReviewThread{
-			ID:                n.ID,
-			Path:              n.Path,
-			Line:              line,
-			IsResolved:        n.IsResolved,
-			IsOutdated:        n.IsOutdated,
-			CommentsTruncated: n.Comments.TotalCount > len(n.Comments.Nodes),
+			ID:         n.ID,
+			Path:       n.Path,
+			Line:       line,
+			IsResolved: n.IsResolved,
+			IsOutdated: n.IsOutdated,
+			// A comment still unread after paging: the bound was hit, or
+			// paging is neutralised and the first page was all there is.
+			CommentsTruncated: n.commentsTruncated || n.Comments.TotalCount > len(n.Comments.Nodes),
 		}
 		for _, cm := range n.Comments.Nodes {
 			tc := PRReviewThreadComment{Body: cm.Body}
@@ -397,8 +388,14 @@ func (c *Client) FetchPRReviewThreads(owner, repo string, prNumber int) ([]PRRev
 		}
 		threads = append(threads, t)
 	}
-	rt := result.Data.Repository.PullRequest.ReviewThreads
-	threadsTruncated := rt.TotalCount > len(rt.Nodes)
+	sortUnresolvedFirst(threads)
+	threadsTruncated := omitted > 0
+	if c.reviewThreadPagingDisabled.Load() {
+		threadsTruncated = pr.ReviewThreads.TotalCount > len(pr.ReviewThreads.Nodes)
+	}
+	if omitted > 0 {
+		logf(prNumber, "review-threads", "PR #%d has more than %d review threads; %d not read (the newest)", prNumber, maxReviewThreadsFetched, omitted)
+	}
 	return threads, threadsTruncated, nil
 }
 

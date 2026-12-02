@@ -314,6 +314,10 @@ func applyLinkedPRFields(item *ItemState, pi gh.ProjectItem, skipGroup, skipRevi
 			lpr.ResolvedThreadCount = pi.LinkedPRResolvedThreadCount
 			flags |= LinkedPRChanged
 		}
+		if lpr.ThreadsOmitted != pi.LinkedPRThreadsOmitted {
+			lpr.ThreadsOmitted = pi.LinkedPRThreadsOmitted
+			flags |= LinkedPRChanged
+		}
 		if lpr.IsMergeQueueEnabled != pi.LinkedPRIsMergeQueueEnabled {
 			lpr.IsMergeQueueEnabled = pi.LinkedPRIsMergeQueueEnabled
 			flags |= LinkedPRChanged

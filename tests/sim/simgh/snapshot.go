@@ -388,6 +388,7 @@ func clonePRRecord(p *prRecord) *prRecord {
 		reviewRequests:          append([]gh.ReviewRequest(nil), p.reviewRequests...),
 		reviewSchedule:          p.reviewSchedule.clone(),
 		resolvedThreads:         p.resolvedThreads,
+		threadsOmitted:          p.threadsOmitted,
 		autoMergeEnabled:        p.autoMergeEnabled,
 		autoMergeStrategy:       p.autoMergeStrategy,
 		autoMergeRefusedClean:   p.autoMergeRefusedClean,
@@ -595,6 +596,10 @@ var snapshotFieldRegistry = map[string]map[string]fieldDisposition{
 		// collapse (SetStickyDismissedForTest), a scenario perturbation like
 		// boardLag — not model state; a restart reads the production-faithful rule.
 		"stickyDismissed": fieldSkipped,
+		// unpagedThreadReader is the test-only neutralisation seam of review-thread
+		// paging (SetReviewThreadPagingDisabledForTest, #2645), a scenario
+		// perturbation like stickyDismissed — not model state.
+		"unpagedThreadReader": fieldSkipped,
 		// omitClosedPRsFromBoard is construction-time configuration
 		// (WithClosedPRsOmittedFromBoard, #2080), like clock: Restore writes into
 		// the Sim that already carries it.
@@ -685,6 +690,7 @@ var snapshotFieldRegistry = map[string]map[string]fieldDisposition{
 		"reviewRequests":          fieldCopied,
 		"reviewSchedule":          fieldCopied,
 		"resolvedThreads":         fieldCopied,
+		"threadsOmitted":          fieldCopied,
 		"autoMergeEnabled":        fieldCopied,
 		"autoMergeStrategy":       fieldCopied,
 		"autoMergeRefusedClean":   fieldCopied,

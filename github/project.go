@@ -871,6 +871,11 @@ query($id: ID!) {
             }
           }
           reviewThreads(first: 50) {
+            totalCount
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               id
               isResolved
@@ -880,6 +885,11 @@ query($id: ID!) {
               originalLine
               diffSide
               comments(first: 20) {
+                totalCount
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
                 nodes {
                   id
                   databaseId
@@ -1010,20 +1020,7 @@ type fetchItemDetailsNode struct {
 					} `json:"commit"`
 				} `json:"nodes"`
 			} `json:"latestReviews"`
-			ReviewThreads struct {
-				Nodes []struct {
-					ID           string  `json:"id"`
-					IsResolved   bool    `json:"isResolved"`
-					IsOutdated   bool    `json:"isOutdated"`
-					Path         string  `json:"path"`
-					Line         *int    `json:"line"`
-					OriginalLine *int    `json:"originalLine"`
-					DiffSide     *string `json:"diffSide"`
-					Comments     struct {
-						Nodes []commentNodeData `json:"nodes"`
-					} `json:"comments"`
-				} `json:"nodes"`
-			} `json:"reviewThreads"`
+			ReviewThreads reviewThreadConn `json:"reviewThreads"`
 		} `json:"nodes"`
 	} `json:"closedByPullRequestsReferences"`
 }
@@ -1184,6 +1181,7 @@ func (c *Client) applyLinkedPRs(item *ProjectItem, node *fetchItemDetailsNode) e
 	item.LinkedPRReviews = nil
 	item.LinkedPRReviewThreadComments = nil
 	item.LinkedPRResolvedThreadCount = 0
+	item.LinkedPRThreadsOmitted = 0
 	item.LinkedPRIsMergeQueueEnabled = false
 	item.LinkedPRIsInMergeQueue = false
 	item.LinkedPRMergeQueueEntry = nil
@@ -1250,7 +1248,18 @@ func (c *Client) applyLinkedPRs(item *ProjectItem, node *fetchItemDetailsNode) e
 				item.LinkedPRReviews = append(item.LinkedPRReviews, review)
 			}
 		}
-		for _, thread := range pr.ReviewThreads.Nodes {
+		threads, omitted, err := c.completeReviewThreads(pr.ID, pr.ReviewThreads, func(t reviewThreadNode) bool { return !t.IsResolved })
+		if err != nil {
+			return err
+		}
+		if omitted > 0 {
+			item.LinkedPRThreadsOmitted += omitted
+			logf(item.Number, "review-threads", "PR #%d has more than %d review threads; %d not read (the newest)", pr.Number, maxReviewThreadsFetched, omitted)
+		}
+		for _, thread := range threads {
+			if thread.commentsTruncated {
+				logf(item.Number, "review-threads", "PR #%d thread %s has more than %d comments; the rest were not read", pr.Number, thread.ID, maxThreadCommentsFetched)
+			}
 			if thread.IsResolved {
 				item.LinkedPRResolvedThreadCount++
 				continue

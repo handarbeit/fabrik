@@ -162,20 +162,7 @@ func TestApplyLinkedPRs_MapsFirstPRAndReviews(t *testing.T) {
 					} `json:"commit"`
 				} `json:"nodes"`
 			} `json:"latestReviews"`
-			ReviewThreads struct {
-				Nodes []struct {
-					ID           string  `json:"id"`
-					IsResolved   bool    `json:"isResolved"`
-					IsOutdated   bool    `json:"isOutdated"`
-					Path         string  `json:"path"`
-					Line         *int    `json:"line"`
-					OriginalLine *int    `json:"originalLine"`
-					DiffSide     *string `json:"diffSide"`
-					Comments     struct {
-						Nodes []commentNodeData `json:"nodes"`
-					} `json:"comments"`
-				} `json:"nodes"`
-			} `json:"reviewThreads"`
+			ReviewThreads reviewThreadConn `json:"reviewThreads"`
 		} `json:"nodes"`
 	}{}
 	pr := struct {
@@ -216,20 +203,7 @@ func TestApplyLinkedPRs_MapsFirstPRAndReviews(t *testing.T) {
 				} `json:"commit"`
 			} `json:"nodes"`
 		} `json:"latestReviews"`
-		ReviewThreads struct {
-			Nodes []struct {
-				ID           string  `json:"id"`
-				IsResolved   bool    `json:"isResolved"`
-				IsOutdated   bool    `json:"isOutdated"`
-				Path         string  `json:"path"`
-				Line         *int    `json:"line"`
-				OriginalLine *int    `json:"originalLine"`
-				DiffSide     *string `json:"diffSide"`
-				Comments     struct {
-					Nodes []commentNodeData `json:"nodes"`
-				} `json:"comments"`
-			} `json:"nodes"`
-		} `json:"reviewThreads"`
+		ReviewThreads reviewThreadConn `json:"reviewThreads"`
 	}{
 		ID:         "PR_1",
 		Number:     55,
@@ -303,20 +277,7 @@ func TestApplyLinkedPRs_MapsFirstPRAndReviews(t *testing.T) {
 				} `json:"commit"`
 			} `json:"nodes"`
 		} `json:"latestReviews"`
-		ReviewThreads struct {
-			Nodes []struct {
-				ID           string  `json:"id"`
-				IsResolved   bool    `json:"isResolved"`
-				IsOutdated   bool    `json:"isOutdated"`
-				Path         string  `json:"path"`
-				Line         *int    `json:"line"`
-				OriginalLine *int    `json:"originalLine"`
-				DiffSide     *string `json:"diffSide"`
-				Comments     struct {
-					Nodes []commentNodeData `json:"nodes"`
-				} `json:"comments"`
-			} `json:"nodes"`
-		} `json:"reviewThreads"`
+		ReviewThreads reviewThreadConn `json:"reviewThreads"`
 	}{pr}
 
 	if err := c.applyLinkedPRs(item, node); err != nil {
@@ -395,20 +356,7 @@ func TestApplyLinkedPRs_BotReviewAuthorGetsBotSuffix(t *testing.T) {
 					} `json:"commit"`
 				} `json:"nodes"`
 			} `json:"latestReviews"`
-			ReviewThreads struct {
-				Nodes []struct {
-					ID           string  `json:"id"`
-					IsResolved   bool    `json:"isResolved"`
-					IsOutdated   bool    `json:"isOutdated"`
-					Path         string  `json:"path"`
-					Line         *int    `json:"line"`
-					OriginalLine *int    `json:"originalLine"`
-					DiffSide     *string `json:"diffSide"`
-					Comments     struct {
-						Nodes []commentNodeData `json:"nodes"`
-					} `json:"comments"`
-				} `json:"nodes"`
-			} `json:"reviewThreads"`
+			ReviewThreads reviewThreadConn `json:"reviewThreads"`
 		} `json:"nodes"`
 	}{}
 	pr := struct {
@@ -449,20 +397,7 @@ func TestApplyLinkedPRs_BotReviewAuthorGetsBotSuffix(t *testing.T) {
 				} `json:"commit"`
 			} `json:"nodes"`
 		} `json:"latestReviews"`
-		ReviewThreads struct {
-			Nodes []struct {
-				ID           string  `json:"id"`
-				IsResolved   bool    `json:"isResolved"`
-				IsOutdated   bool    `json:"isOutdated"`
-				Path         string  `json:"path"`
-				Line         *int    `json:"line"`
-				OriginalLine *int    `json:"originalLine"`
-				DiffSide     *string `json:"diffSide"`
-				Comments     struct {
-					Nodes []commentNodeData `json:"nodes"`
-				} `json:"comments"`
-			} `json:"nodes"`
-		} `json:"reviewThreads"`
+		ReviewThreads reviewThreadConn `json:"reviewThreads"`
 	}{
 		ID:     "PR_1",
 		Number: 55,
@@ -536,20 +471,7 @@ func TestApplyLinkedPRs_BotReviewAuthorGetsBotSuffix(t *testing.T) {
 				} `json:"commit"`
 			} `json:"nodes"`
 		} `json:"latestReviews"`
-		ReviewThreads struct {
-			Nodes []struct {
-				ID           string  `json:"id"`
-				IsResolved   bool    `json:"isResolved"`
-				IsOutdated   bool    `json:"isOutdated"`
-				Path         string  `json:"path"`
-				Line         *int    `json:"line"`
-				OriginalLine *int    `json:"originalLine"`
-				DiffSide     *string `json:"diffSide"`
-				Comments     struct {
-					Nodes []commentNodeData `json:"nodes"`
-				} `json:"comments"`
-			} `json:"nodes"`
-		} `json:"reviewThreads"`
+		ReviewThreads reviewThreadConn `json:"reviewThreads"`
 	}{pr}
 
 	if err := c.applyLinkedPRs(item, node); err != nil {

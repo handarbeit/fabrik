@@ -531,3 +531,30 @@ func TestCapturedSubIssueWithOneEndpointCachedStillApplies(t *testing.T) {
 		t.Fatalf("the uncached endpoint was created")
 	}
 }
+
+// TestCapturedThreadResolvedKeepsPagedSet covers #2645: a webhook mutation of
+// one thread in a set of more than 50 threads (the shape a paged deep fetch
+// leaves) removes only that thread, and a cache-hit copy still serves the full
+// remainder plus the omitted count.
+func TestCapturedThreadResolvedKeepsPagedSet(t *testing.T) {
+	e := newCaptureEnv(t)
+	e.open(t, 8766)
+	testSetLinkedPR(e.c, captureRepo, 8766, 8769)
+	e.c.store.Apply(itemstate.ReviewThreadCommentAdded{Repo: captureRepo, IssueNumber: 8766,
+		Comment: gh.Comment{ID: "PRRC_kwDOSmuv9s8AAAABAOxKXA", Body: "probe thread", ReviewThreadID: "PRRT_kwDOSmuv9s6tyk3b", FromPR: 8769}})
+	for i := 0; i < 74; i++ {
+		e.c.store.Apply(itemstate.ReviewThreadCommentAdded{Repo: captureRepo, IssueNumber: 8766,
+			Comment: gh.Comment{ID: fmt.Sprintf("PRRC_%d", i), Body: "later thread", ReviewThreadID: fmt.Sprintf("PRRT_%d", i), FromPR: 8769}})
+	}
+	e.reset()
+	e.c.ApplyDelta("pull_request_review_thread", loadCapture(t, "pull_request_review_thread_resolved"))
+	lpr := e.state(t, 8766).LinkedPR
+	if len(lpr.ThreadComments) != 74 || lpr.ResolvedThreadCount != 1 {
+		t.Fatalf("paged set after one resolve: %d comments, resolved=%d; want 74/1", len(lpr.ThreadComments), lpr.ResolvedThreadCount)
+	}
+	var served gh.ProjectItem
+	copyDeepFieldsFromState(&served, e.state(t, 8766))
+	if len(served.LinkedPRReviewThreadComments) != 74 {
+		t.Fatalf("cache-hit copy serves %d thread comments, want 74 (never a first-page view)", len(served.LinkedPRReviewThreadComments))
+	}
+}

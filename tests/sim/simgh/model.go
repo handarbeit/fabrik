@@ -277,6 +277,11 @@ type prRecord struct {
 	// detection.
 	resolvedThreads int
 
+	// threadsOmitted is the number of review threads the engine's reader did not
+	// read (the bound was reached), surfaced as
+	// ProjectItem.LinkedPRThreadsOmitted. Armed by SeedReviewThreadsOmitted.
+	threadsOmitted int
+
 	autoMergeEnabled  bool
 	autoMergeStrategy string
 

@@ -471,6 +471,10 @@ mutate "the review decision filters before collapsing, so a dismissal is skipped
   'TestDismissedReviewDoesNotCountTowardApproval' \
   'reviews.go::s{for _, rev := range latestReviewsByAuthor\(pr\.reviews, s\.stickyDismissed\) \{}{for _, rev := range pr.reviews \{\n\t\tif rev.State != "APPROVED" \&\& rev.State != "CHANGES_REQUESTED" \{ continue \}}'
 
+mutate "the unpaged thread reader is never applied, so the first-page-of-50 view cannot be reproduced" \
+  'TestReviewThreadReader_PagedAndUnpaged' \
+  'review_threads.go::s{if !s\.unpagedThreadReader \{\n\t\treturn nil, 0}{if true \{\n\t\treturn nil, 0}'
+
 mutate "a non-canonical issue state is stored verbatim" \
   'TestSeedRefusesNonCanonicalState' \
   'seed.go::s{s\.fail\("simgh: issue state %q is not valid; use \\"OPEN\\" or \\"CLOSED\\"", state\)\n\t\treturn s}{state = "OPEN"}'

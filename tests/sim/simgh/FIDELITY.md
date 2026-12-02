@@ -582,6 +582,28 @@ bumps by exactly **one per call**, not once per comment: it counts *threads*,
 not comments. Idempotency is preserved at the thread level too: resolving an
 already-fully-resolved thread again is a no-op rather than a second increment.
 
+### Review-thread reads return every thread — **Modelled, above the paging layer** (#2645, ADR 2645)
+
+The engine's item-details reader pages `reviewThreads` (first page of 50, then
+pages of 100 by `pageInfo`, bounded) and so delivers every unresolved thread
+however many the PR has. The sim implements `engine.GitHubClient`, which sits
+**above** `github.Client`'s HTTP and paging layer, so it cannot return threads
+"across pages": it returns the paged reader's result, every unresolved thread
+comment, with no cap. Wire paging correctness (cursor handling, a failed later
+page being an error, the bound, the per-thread comment pages) is the
+`github` package's cursor-aware tests and wire-contract documents, not the
+sim's.
+
+`Sim.SetReviewThreadPagingDisabledForTest` is the neutralisation seam: it
+reproduces the pre-ADR reader, which saw only the 50 oldest threads, so a long
+PR whose early threads are resolved loses every later finding. The twin
+`tests/sim/review_thread_paging_test.go` runs with and without it and must
+fail without; `nonvacuity.sh` proves the seam itself bites.
+`SeedResolvedReviewThread` seeds an already-resolved thread (the oldest
+threads of a long PR) and `SeedReviewThreadsOmitted` arms
+`ProjectItem.LinkedPRThreadsOmitted`. `FetchPRReviewThreads` (Pruefer-only) is
+not implemented by the sim.
+
 Seeding a second comment onto an existing thread needs `SeedReviewThreadReply`
 (`seed.go`) — added alongside this fix, since `SeedReviewThreadComment` alone
 cannot construct a multi-comment thread: a thread ID is derived from its first

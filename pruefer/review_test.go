@@ -2082,3 +2082,40 @@ func TestReviewPR_TrimSuccess_LogsSelfDiagnosingMessage(t *testing.T) {
 		t.Errorf("log line %q does not name the configured excluded_paths", trimLine)
 	}
 }
+
+// TestReviewPR_ThreadsPastFiftyReachThePrompt pins #2645 (FR-002, SC-004): a PR
+// with 85 threads, the oldest 50 resolved, delivers all 85 to the review
+// request, and the prompt's own cap then keeps unresolved threads and states how
+// many it omitted. The fetch layer pages (github.FetchPRReviewThreads); this
+// pins that nothing downstream re-imposes the old 50-thread ceiling.
+func TestReviewPR_ThreadsPastFiftyReachThePrompt(t *testing.T) {
+	client := newFakeReviewer()
+	for i := 0; i < 85; i++ {
+		client.threads = append(client.threads, gh.PRReviewThread{
+			ID: fmt.Sprintf("t%d", i), Path: fmt.Sprintf("f%d.go", i), Line: i + 1, IsResolved: i < 50,
+			Comments: []gh.PRReviewThreadComment{{Author: "reviewer", Body: fmt.Sprintf("finding %d", i), CreatedAt: time.Unix(int64(1000+i), 0)}},
+		})
+	}
+	claude := &mockClaudeInvoker{}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	calls := claude.callsSnapshot()
+	if len(calls) != 1 || len(calls[0].ReviewThreads) != 85 {
+		t.Fatalf("ReviewRequest.ReviewThreads = %d threads, want all 85", len(calls[0].ReviewThreads))
+	}
+
+	selected, omitted := selectPromptThreads(calls[0].ReviewThreads, maxPromptThreads)
+	if len(selected) != maxPromptThreads || omitted != 85-maxPromptThreads {
+		t.Fatalf("selected %d omitted %d, want %d/%d", len(selected), omitted, maxPromptThreads, 85-maxPromptThreads)
+	}
+	for _, th := range selected {
+		if th.IsResolved {
+			t.Errorf("resolved thread %s kept while 35 unresolved threads exist", th.ID)
+		}
+	}
+}

@@ -46,6 +46,10 @@ type Client struct {
 	// See SetBoardRetryQuiet.
 	boardRetryQuiet atomic.Bool
 
+	// reviewThreadPagingDisabled is the test-only neutralisation seam for
+	// review-thread paging (#2645). See SetReviewThreadPagingDisabledForTest.
+	reviewThreadPagingDisabled atomic.Bool
+
 	// statusLineField is the name of the display-only status-line text field
 	// (#2048); "" means the feature is off. Read by the board and probe
 	// queries so the field's own updatedAt can be discounted. See

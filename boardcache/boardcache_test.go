@@ -84,6 +84,7 @@ func (m *mockClient) FetchItemDetails(item *gh.ProjectItem) error {
 		item.LinkedPRReviewRequests = cloneReviewRequests(m.itemDetailsResult.LinkedPRReviewRequests)
 		item.LinkedPRReviewThreadComments = cloneComments(m.itemDetailsResult.LinkedPRReviewThreadComments)
 		item.LinkedPRResolvedThreadCount = m.itemDetailsResult.LinkedPRResolvedThreadCount
+		item.LinkedPRThreadsOmitted = m.itemDetailsResult.LinkedPRThreadsOmitted
 		item.Author = m.itemDetailsResult.Author
 		item.Assignees = cloneStrings(m.itemDetailsResult.Assignees)
 		item.BlockedBy = cloneDependencies(m.itemDetailsResult.BlockedBy)
