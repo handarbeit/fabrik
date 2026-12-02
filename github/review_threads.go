@@ -188,7 +188,12 @@ func (c *Client) completeReviewThreads(prID string, first reviewThreadConn, need
 			page = result.Data.Node.ReviewThreads.PageInfo
 		}
 		if page.HasNextPage {
-			// Bound reached with threads still unread: report how many.
+			// Bound reached with threads still unread. The bound is checked
+			// between pages, so the last page may overshoot it: trim to the
+			// bound so it is exact, then report how many are unread.
+			if len(threads) > maxReviewThreadsFetched {
+				threads = threads[:maxReviewThreadsFetched]
+			}
 			omitted = first.TotalCount - len(threads)
 			if omitted < 1 {
 				omitted = 1
@@ -241,6 +246,12 @@ func (c *Client) completeThreadComments(t *reviewThreadNode) error {
 		}
 		t.Comments.Nodes = append(t.Comments.Nodes, result.Data.Node.Comments.Nodes...)
 		page = result.Data.Node.Comments.PageInfo
+		if len(t.Comments.Nodes) > maxThreadCommentsFetched {
+			// The last page overshot the bound: trim so it is exact.
+			t.Comments.Nodes = t.Comments.Nodes[:maxThreadCommentsFetched]
+			t.commentsTruncated = true
+			return nil
+		}
 	}
 	t.Comments.PageInfo = threadPageInfo{}
 	return nil

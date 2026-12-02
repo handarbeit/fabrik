@@ -320,8 +320,8 @@ func TestFetchItemDetails_ThreadBound(t *testing.T) {
 		t.Fatalf("FetchItemDetails: %v", err)
 	}
 	got := len(unresolvedThreadIDs(item))
-	if got < maxReviewThreadsFetched || got > maxReviewThreadsFetched+reviewThreadFollowUpPage {
-		t.Errorf("delivered %d threads, want about %d", got, maxReviewThreadsFetched)
+	if got != maxReviewThreadsFetched {
+		t.Errorf("delivered %d threads, want exactly %d", got, maxReviewThreadsFetched)
 	}
 	if item.LinkedPRThreadsOmitted != total-got {
 		t.Errorf("LinkedPRThreadsOmitted = %d, want %d", item.LinkedPRThreadsOmitted, total-got)
@@ -428,7 +428,7 @@ func TestFetchPRReviewThreads_ThreadBoundSetsTruncated(t *testing.T) {
 	if !truncated {
 		t.Error("threadsTruncated = false at the bound")
 	}
-	if len(threads) < maxReviewThreadsFetched {
-		t.Errorf("threads = %d, want at least %d", len(threads), maxReviewThreadsFetched)
+	if len(threads) != maxReviewThreadsFetched {
+		t.Errorf("threads = %d, want exactly %d", len(threads), maxReviewThreadsFetched)
 	}
 }
