@@ -17,9 +17,18 @@ func botComment(id string, dbID int, author string) gh.Comment {
 	return gh.Comment{ID: id, DatabaseID: dbID, Author: author, Body: "Deployment ready for preview", FromPR: 34}
 }
 
+// authorComment is a bare comment by author, for exercising the opt-in predicate.
+func authorComment(author string) gh.Comment {
+	return gh.Comment{ID: "ac", DatabaseID: 1, Author: author, Body: "hello"}
+}
+
+// prueferNoticeBody is a Pruefer size notice as pruefer/notice.go writes it: prose
+// that names the head, then the marker as the last line.
+const prueferNoticeBody = "Pruefer could not review this pull request: the diff exceeds the size limit (head deadbeef1).\n\n<!-- pruefer:diff-too-large:deadbeef1 -->"
+
 func TestFilterNewComments_BotRule(t *testing.T) {
-	never := func(string) bool { return false }
-	all := func(string) bool { return true }
+	never := func(gh.Comment) bool { return false }
+	all := func(gh.Comment) bool { return true }
 	vercel := botComment("c1", 1, "vercel[bot]")
 	human := gh.Comment{ID: "c2", DatabaseID: 2, Author: "alice", Body: "please change X"}
 	noAuthor := gh.Comment{ID: "c3", DatabaseID: 3, Body: "deleted account"}
@@ -28,7 +37,7 @@ func TestFilterNewComments_BotRule(t *testing.T) {
 	cases := []struct {
 		name string
 		in   []gh.Comment
-		opt  func(string) bool
+		opt  func(gh.Comment) bool
 		want int
 	}{
 		{"undeclared bot dropped", []gh.Comment{vercel}, never, 0},
@@ -69,64 +78,64 @@ func TestBotCommentOptIn(t *testing.T) {
 	}
 	t.Run("undeclared", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith(nil, nil))
-		if e.botCommentOptIn("Validate", 1, nil)("vercel[bot]") {
+		if e.botCommentOptIn("Validate", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("an undeclared bot must not be opted in")
 		}
 	})
 	t.Run("expected_reviewers opts in, with and without [bot]", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith([]string{"handarbeit-pruefer"}, nil))
 		opt := e.botCommentOptIn("Validate", 1, nil)
-		if !opt("handarbeit-pruefer") || !opt("handarbeit-pruefer[bot]") || !opt("Handarbeit-Pruefer[bot]") {
+		if !opt(authorComment("handarbeit-pruefer")) || !opt(authorComment("handarbeit-pruefer[bot]")) || !opt(authorComment("Handarbeit-Pruefer[bot]")) {
 			t.Error("a declared reviewer must be opted in under every spelling")
 		}
-		if opt("vercel[bot]") {
+		if opt(authorComment("vercel[bot]")) {
 			t.Error("another bot must stay out")
 		}
 	})
 	t.Run("feedback_bots opts in", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith(nil, []string{"vercel"}))
 		opt := e.botCommentOptIn("Validate", 1, nil)
-		if !opt("vercel[bot]") || !opt("vercel") {
+		if !opt(authorComment("vercel[bot]")) || !opt(authorComment("vercel")) {
 			t.Error("a feedback bot must be opted in")
 		}
-		if opt("snyk-bot") {
+		if opt(authorComment("snyk-bot")) {
 			t.Error("only the named bot is opted in")
 		}
 	})
 	t.Run("label override of expected_reviewers decides", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith([]string{"handarbeit-pruefer"}, nil))
-		if e.botCommentOptIn("Validate", 1, []string{"expected-reviewers:none"})("handarbeit-pruefer[bot]") {
+		if e.botCommentOptIn("Validate", 1, []string{"expected-reviewers:none"})(authorComment("handarbeit-pruefer[bot]")) {
 			t.Error("expected-reviewers:none must withdraw the declaration")
 		}
 		// feedback_bots is not label-overridable.
 		e2 := testEngineWithStages(t, landingClient(), stagesWith(nil, []string{"vercel"}))
-		if !e2.botCommentOptIn("Validate", 1, []string{"expected-reviewers:none"})("vercel[bot]") {
+		if !e2.botCommentOptIn("Validate", 1, []string{"expected-reviewers:none"})(authorComment("vercel[bot]")) {
 			t.Error("feedback_bots must survive the expected-reviewers label")
 		}
 	})
 	t.Run("stage is per Status", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith(nil, []string{"vercel"}))
-		if e.botCommentOptIn("Implement", 1, nil)("vercel[bot]") {
+		if e.botCommentOptIn("Implement", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("Implement declares nothing")
 		}
-		if e.botCommentOptIn("NoSuchColumn", 1, nil)("vercel[bot]") {
+		if e.botCommentOptIn("NoSuchColumn", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("an unknown status declares nothing")
 		}
 	})
 	t.Run("holding stage resolves to the validating stage", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith(nil, []string{"vercel"}))
-		if !e.botCommentOptIn("Queued", 1, nil)("vercel[bot]") {
+		if !e.botCommentOptIn("Queued", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("a Queued item must decide as Validate does (#2525)")
 		}
 		e.SetHoldingStageReviewContextDisabledForTest(true)
-		if e.botCommentOptIn("Queued", 1, nil)("vercel[bot]") {
+		if e.botCommentOptIn("Queued", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("seam on must resolve against the holding stage itself")
 		}
 	})
 	t.Run("seam opts everyone in", func(t *testing.T) {
 		e := testEngineWithStages(t, landingClient(), stagesWith(nil, nil))
 		e.SetBotCommentRuleDisabledForTest(true)
-		if !e.botCommentOptIn("Validate", 1, nil)("vercel[bot]") {
+		if !e.botCommentOptIn("Validate", 1, nil)(authorComment("vercel[bot]")) {
 			t.Error("the seam must restore the pre-#2552 behaviour")
 		}
 	})
@@ -141,6 +150,7 @@ func TestBotCommentOptInAgreesAcrossReaders(t *testing.T) {
 		status  string
 		labels  []string
 		author  string
+		body    string // overrides the default comment body when set
 		reviews []string
 		bots    []string
 		want    bool // pending feedback expected
@@ -154,6 +164,13 @@ func TestBotCommentOptInAgreesAcrossReaders(t *testing.T) {
 		{name: "human", status: "Validate", author: "alice", want: true},
 		{name: "queued undeclared", status: "Queued", author: "vercel[bot]", want: false},
 		{name: "queued feedback_bots", status: "Queued", author: "vercel[bot]", bots: []string{"vercel"}, want: true},
+		// #2647: a strict Pruefer diff-too-large notice from an opted-in bot is not feedback.
+		{name: "pruefer notice from declared reviewer", status: "Validate", author: "handarbeit-pruefer[bot]", reviews: []string{"handarbeit-pruefer"}, body: prueferNoticeBody, want: false},
+		{name: "pruefer notice from feedback_bots bot", status: "Validate", author: "handarbeit-pruefer[bot]", bots: []string{"handarbeit-pruefer"}, body: prueferNoticeBody, want: false},
+		{name: "pruefer notice in a queued item", status: "Queued", author: "handarbeit-pruefer[bot]", reviews: []string{"handarbeit-pruefer"}, body: prueferNoticeBody, want: false},
+		{name: "declared reviewer plain comment", status: "Validate", author: "handarbeit-pruefer[bot]", reviews: []string{"handarbeit-pruefer"}, body: "please look at line 3", want: true},
+		{name: "marker mid-body stays feedback", status: "Validate", author: "handarbeit-pruefer[bot]", reviews: []string{"handarbeit-pruefer"}, body: "<!-- pruefer:diff-too-large:deadbeef1 -->\nand then more text", want: true},
+		{name: "human quoting the marker", status: "Validate", author: "alice", body: prueferNoticeBody, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -168,6 +185,9 @@ func TestBotCommentOptInAgreesAcrossReaders(t *testing.T) {
 				{Name: "Done", Order: 6, Prompt: "done"},
 			})
 			cm := botComment("IC_1", 901, c.author)
+			if c.body != "" {
+				cm.Body = c.body
+			}
 			item := feedbackItem(func(i *gh.ProjectItem) {
 				i.Status = c.status
 				i.Labels = c.labels
