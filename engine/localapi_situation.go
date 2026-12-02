@@ -276,6 +276,17 @@ func (e *Engine) situationAnomalies(health *localapi.HealthResult, scope situati
 		})
 	}
 
+	// The Claude authentication hold (ADR 2642): nothing can run until an operator
+	// renews the login, so a held daemon never reads as "nothing needs you".
+	if info, held := e.claudeAuthHeldInfo(); held {
+		out = append(out, localapi.SituationAnomaly{
+			Kind: localapi.AnomalyClaudeAuthFailed, Scope: "account", Subject: "claude-auth", URL: localapi.Unknown[string](),
+			Title:   "Claude authentication failed",
+			Summary: "worker invocations fail with authentication_failed and all Claude dispatch is suspended; renew the worker profile's login (see the claude_auth warning) — the daemon probes again at " + info.NextProbeAt.UTC().Format(time.RFC3339),
+			Since:   localapi.KnownTime(info.Since),
+		})
+	}
+
 	retries, holds, divergences := e.openAnomalyFacts(now)
 	item := func(kind, repo string, n int, summary string, since time.Time) {
 		snap, found := e.store.Peek(repo, n)

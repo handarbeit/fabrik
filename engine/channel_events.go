@@ -103,6 +103,9 @@ type channelEvents struct {
 	// consumer-owned (no lock): only run() touches these.
 	memo          map[string]*itemMemo
 	claudeLimited bool
+	// authEpisode is the open Claude authentication hold episode (0 = none), so one
+	// event is published per episode however many invocations failed (ADR 2642).
+	authEpisode int
 	// pollEp / partEp are the open pipeline stall episodes (#2124); in memory
 	// only, so a still-stalled daemon re-raises after a restart.
 	pollEp stallEpisode

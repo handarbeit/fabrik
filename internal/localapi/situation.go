@@ -140,6 +140,8 @@ const (
 	AnomalyRetryStarved    = "retry-starved"
 	AnomalyItemWedged      = "item-wedged"
 	AnomalyCacheDivergence = "cache-divergence"
+	// AnomalyClaudeAuthFailed is the account-wide Claude authentication hold (#2642).
+	AnomalyClaudeAuthFailed = "claude-auth-failed"
 )
 
 // SituationAnomaly is one active anomaly. Subject is the issue (item-scoped), the

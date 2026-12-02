@@ -37,6 +37,7 @@ var parallelExempt = map[string]string{
 	"advance_until_test.go":          "re-execs the test binary as a subprocess and asserts on its captured output; the inner half must run alone in that subprocess",
 	"main_guard_test.go":             "re-exec probe for the TestMain testlife guard (#2128): the inner half idles until the 1s ceiling kills the process, so it must be the only thing running in it",
 	"forge_hold_test.go":             "redirects the process-global warnings.WarningsPathOverride to read the forge_unreachable panel entry back; parallel tests would write theirs into it (same constraint as display_field_warnings_test.go)",
+	"claude_auth_hold_test.go":       "redirects the process-global warnings.WarningsPathOverride to read the claude_auth panel entry back; parallel tests would write theirs into it (same constraint as forge_hold_test.go)",
 	"display_field_warnings_test.go": "redirects the process-global warnings.WarningsPathOverride to read the panel file back; parallel tests would write theirs into it (see github_app_auth_test.go for the same constraint)",
 
 	"channel_sighup_restart_socket_test.go": "binds the real local-API socket, and localapi.Server.Start serialises a process-wide umask of 0177 while it binds (internal/localapi); a parallel sibling creating its temp directories in that window gets them without the search bit and fails with permission denied (#2484)",

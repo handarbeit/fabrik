@@ -458,6 +458,10 @@ type HealthResult struct {
 	// (#2393, ADR 2393): GitHub calls keep failing on transport errors, so the
 	// daemon starts no new model work until one succeeds.
 	ForgeHold *ForgeHoldHealth `json:"forge_hold,omitempty"`
+	// ClaudeAuthHold is present only while the account-wide Claude authentication
+	// hold stands (#2642, ADR 2642): the worker login is unusable, so the daemon
+	// starts no Claude work until a probe authenticates or an operator clears it.
+	ClaudeAuthHold *ClaudeAuthHealth `json:"claude_auth_hold,omitempty"`
 	// Channel is the channel push's readiness (#2484, ADR 2484); omitted when the
 	// daemon runs without a channel hub.
 	Channel *ChannelHealth `json:"channel,omitempty"`
@@ -477,6 +481,14 @@ type ForgeHoldHealth struct {
 	Since     Known[time.Time] `json:"since"`
 	Failures  int              `json:"consecutive_failures"`
 	LastError string           `json:"last_error"`
+}
+
+// ClaudeAuthHealth describes the Claude authentication hold. Held is always true
+// when the field is present.
+type ClaudeAuthHealth struct {
+	Held        bool             `json:"held"`
+	Since       Known[time.Time] `json:"since"`
+	NextProbeAt Known[time.Time] `json:"next_probe_at"`
 }
 
 // DrainHealth describes a SIGHUP drain: the first SIGHUP stops dispatch and polling
