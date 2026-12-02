@@ -1492,6 +1492,10 @@ type claudeResponse struct {
 	// exit; 429 marks a session/usage limit (ADR-1811). Decodes tolerantly —
 	// see apiErrorStatus.
 	APIErrorStatus apiErrorStatus `json:"api_error_status"`
+	// Error is the CLI's structured "error" field when the result object carries
+	// one (classifyAuthFailure, ADR 2642). Today it sits on the assistant line
+	// instead; both are consulted. Decodes tolerantly — see lenientString.
+	Error lenientString `json:"error"`
 	// PermissionDenials lists each tool call the CLI's permission layer
 	// denied during this invocation (e.g. a mutating tool blocked by a
 	// PreToolUse hook or an "ask" permission rule with no interactive prompt
@@ -2056,6 +2060,12 @@ func interpretClaudeResult(ctx context.Context, issueNumber int, rawOutput []byt
 				// that can never affect the classification above.
 				resetAt, resetReason := extractUsageLimitReset(rawOutput)
 				return text, false, usage, &claudeUsageLimitError{Message: msg, ResetAt: resetAt, ResetFallbackReason: resetReason}
+			} else if msg, detected := classifyAuthFailure(resp, rawOutput, guardUsage); detected {
+				// Account-wide: an unusable login affects every worker (ADR 2642). Checked
+				// before the transient api_error split and before classifyResumeFailure, so
+				// it never feeds the resume-failure counter (ADR-1414).
+				claudeLog(issueNumber, "claude-auth", "authentication failure detected (turns=%d, cost=$%.4f): %s\n", usage.TurnsUsed, usage.CostUSD, msg)
+				return text, false, usage, &claudeAuthFailedError{Message: msg}
 			} else if _, detected := classifyAPIErrorExit(resp, guardUsage); detected {
 				claudeLog(issueNumber, "claude", "api_error exit detected (turns=%d, cost=$%.4f) — stage did not run, not charged against max_retries\n", usage.TurnsUsed, usage.CostUSD)
 				return text, false, usage, &claudeAPIErrorExit{TerminalReason: resp.TerminalReason, NumTurns: resp.NumTurns, CostUSD: resp.CostUSD}
@@ -2098,6 +2108,15 @@ func interpretClaudeResult(ctx context.Context, issueNumber int, rawOutput []byt
 	// non-completion is an ordinary failure that counts against max_retries.
 	// See denialCausal's doc comment (including its error direction), and
 	// classifyToolsDenied's doc comment and ADR-1523.
+	// A CLI that exits 0 on an unusable login still reports is_error; the same
+	// structural classifier covers it (ADR 2642).
+	if !completed && ok && resp.IsError {
+		guardUsage := invocationGuardUsage(usage, rawOutput, resumeSessionID != "")
+		if msg, detected := classifyAuthFailure(resp, rawOutput, guardUsage); detected {
+			claudeLog(issueNumber, "claude-auth", "authentication failure detected on a clean exit (turns=%d, cost=$%.4f): %s\n", usage.TurnsUsed, usage.CostUSD, msg)
+			return text, false, usage, &claudeAuthFailedError{Message: msg}
+		}
+	}
 	if !completed && ok {
 		if toolNames, denials, detected := classifyToolsDenied(resp); detected {
 			if causal, reason := denialCausal(resp, rawOutput, commitsPushed); !causal {
@@ -2226,6 +2245,18 @@ func buildPrompt(stage *stages.Stage, issue gh.ProjectItem, newComments []gh.Com
 	return b.String()
 }
 
+// olderHeadLine returns the advisory marking for a finding written against a
+// commit other than the PR head (#2646, ADR 2646), or "" when nothing should be
+// said: an unknown commit, an unknown head, or the same commit. An unknown head
+// is never read as "non-head". The marking is a hint only; the review-feedback
+// skills tell the worker to check the finding against its own head.
+func olderHeadLine(commitOID, headSHA string) string {
+	if commitOID == "" || headSHA == "" || commitOID == headSHA {
+		return ""
+	}
+	return fmt.Sprintf("**Written against commit:** %s (not the current head %s)\n", shortSHA(commitOID), shortSHA(headSHA))
+}
+
 func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments []gh.Comment, baseBranch string) string {
 	var b strings.Builder
 
@@ -2278,6 +2309,7 @@ func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments
 			} else {
 				b.WriteString(fmt.Sprintf("**File:** `%s`\n", c.Path))
 			}
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
 			if c.DiffHunk != "" {
 				b.WriteString("**Diff context:**\n```diff\n")
 				b.WriteString(c.DiffHunk)
@@ -2304,9 +2336,13 @@ func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments
 			// reuses an existing, if inherently incomplete
 			// (suffix/prefix/literal allow-list), detector rather than
 			// adding a new one.
-			b.WriteString(fmt.Sprintf("**@%s** (%s) [Bot Review Finding]:\n%s\n\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04"), c.Body))
+			b.WriteString(fmt.Sprintf("**@%s** (%s) [Bot Review Finding]:\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04")))
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
+			b.WriteString(c.Body + "\n\n")
 		} else {
-			b.WriteString(fmt.Sprintf("**@%s** (%s):\n%s\n\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04"), c.Body))
+			b.WriteString(fmt.Sprintf("**@%s** (%s):\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04")))
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
+			b.WriteString(c.Body + "\n\n")
 		}
 	}
 

@@ -97,6 +97,9 @@ type overseerTarget struct {
 	item gh.ProjectItem // minimal item for the write helpers
 }
 
+// resolve is the strict, cache-only resolution: revalidate, advance and
+// set_blocked_by act on items already in the pipeline, which are cached. A miss
+// is not_found. promote, set_autonomy and move_parked use resolveOrLookup.
 func (a *overseerActor) resolve(issue string) (*overseerTarget, error) {
 	repo, number, err := localAPIBackend{e: a.e}.resolveIssue(issue)
 	if err != nil {
@@ -106,7 +109,12 @@ func (a *overseerActor) resolve(issue string) (*overseerTarget, error) {
 	if !ok {
 		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is not an item this daemon manages", issueRef(repo, number))
 	}
-	st := snap.State()
+	return a.guardTarget(snap.State())
+}
+
+// guardTarget applies the guards every resolved item goes through, whether it
+// came from the cache or from a live lookup: a PR and a closed item are refused.
+func (a *overseerActor) guardTarget(st itemstate.ItemState) (*overseerTarget, error) {
 	t := &overseerTarget{st: st, ref: issueRef(st.Repo, st.Number)}
 	if st.IsPR {
 		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is a pull request, not a managed issue", t.ref)
@@ -246,7 +254,7 @@ func (a *overseerActor) Promote(p localapi.PromoteParams) (*localapi.ActionResul
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	t, err := a.resolve(p.Issue)
+	t, err := a.resolveOrLookup(p.Issue)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +377,7 @@ func (a *overseerActor) SetAutonomy(p localapi.SetAutonomyParams) (*localapi.Act
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	t, err := a.resolve(p.Issue)
+	t, err := a.resolveOrLookup(p.Issue)
 	if err != nil {
 		return nil, err
 	}
@@ -554,8 +562,17 @@ func (a *overseerActor) ClearClaudeLimit(p localapi.ClearClaudeLimitParams) (*lo
 	defer a.mu.Unlock()
 	e := a.e
 
-	if _, ok := e.claudeUsageLimitedUntilTime(e.now()); !ok {
-		return nil, localapi.Refused(localapi.RefusalState{}, "no Claude usage limit is active in the daemon, so there is nothing to clear")
+	_, usageHeld := e.claudeUsageLimitedUntilTime(e.now())
+	_, authHeld := e.claudeAuthHeldInfo()
+	if !usageHeld && !authHeld {
+		return nil, localapi.Refused(localapi.RefusalState{}, "no Claude usage limit or authentication hold is active in the daemon, so there is nothing to clear")
+	}
+	holds := "usage-limit hold"
+	switch {
+	case usageHeld && authHeld:
+		holds = "usage-limit and authentication holds"
+	case authHeld:
+		holds = "authentication hold"
 	}
 
 	var pick *itemstate.ItemState
@@ -604,9 +621,9 @@ func (a *overseerActor) ClearClaudeLimit(p localapi.ClearClaudeLimitParams) (*lo
 		Action:  localapi.MethodClearClaudeLimit,
 		Issue:   t.ref,
 		Changed: true,
-		Summary: fmt.Sprintf("applied %s to %s; the engine clears the account-wide usage-limit hold on its next poll", labelClearLimit, t.ref),
+		Summary: fmt.Sprintf("applied %s to %s; the engine clears the account-wide %s on its next poll", labelClearLimit, t.ref, holds),
 		Writes:  []string{"added " + labelClearLimit},
-		Notes:   []string{fmt.Sprintf("the label was placed on %s, chosen by the daemon; the usage-limit hold it clears is account-wide, not specific to that issue", t.ref)},
+		Notes:   []string{fmt.Sprintf("the label was placed on %s, chosen by the daemon; the hold it clears is account-wide, not specific to that issue", t.ref)},
 	}
-	return a.finish(res, t, fmt.Sprintf("requested clearing the account-wide Claude usage limit (applied `%s` to %s, an item the daemon chose; the hold is not specific to this issue)", labelClearLimit, t.ref), requester), nil
+	return a.finish(res, t, fmt.Sprintf("requested clearing the account-wide Claude "+holds+" (applied `%s` to %s, an item the daemon chose; the hold is not specific to this issue)", labelClearLimit, t.ref), requester), nil
 }

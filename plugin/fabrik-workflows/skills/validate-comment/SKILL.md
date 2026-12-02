@@ -20,6 +20,15 @@ Also run `git status` and `git log --oneline -5` to understand the current state
 
 If `wait_for_reviews` is configured for Validate, a comment may carry a `[Bot Review Finding]` marker — e.g. `**@handarbeit-pruefer** (2026-01-15 10:30) [Bot Review Finding]:`. This is a bot review's own content (a `COMMENTED`/`APPROVED` review body, or a plain PR body comment with no formal review submission), not a human decision on a prior finding — evaluate it on its merits and fix valid findings autonomously, the same as you would a `**File:**`-tagged review thread comment.
 
+## Findings Written Against an Older Head
+
+An unresolved review thread or review-body finding is open regardless of the commit it was written against. A review can arrive for a head you have already moved past, and the code it describes is usually unchanged at head, so the age of the commit says nothing about whether the defect is still there. Check each such finding against the current head in your worktree (`git rev-parse HEAD`), even when the file or line it names has moved or is gone, because the defect may survive elsewhere. The engine may mark a finding with `**Written against commit:**` and the commit it was written against; that mark is a hint only, so verify against your own head. "Older than the current head" is never on its own a reason to skip a finding.
+
+- If the defect is gone at head, say so in your response, naming the commit that fixed it (if you cannot identify that commit, say so plainly and never invent one), then resolve the thread through the `resolveReviewThread` mutation. Do not post a reply with `gh pr comment` or `gh api`; your response is what the engine posts.
+- Otherwise fix it.
+
+This does not loosen the Security-Tagged Findings bar below: a security-relevant finding is resolved only with a code change or an explicit risk rationale, and "the defect is gone at head" counts as the rationale only when you state what you checked at head.
+
 ## No-Op Contract
 
 If, after evaluating a bot review's findings or a user's comment, you conclude there is **nothing actionable** — no valid finding to fix, no change the codebase needs — then **change nothing and complete**. Do not invent a plausible-sounding fix for feedback that didn't actually ask for one, or push a commit to demonstrate activity when the correct action is no action. A confabulated commit on a PR that's about to merge can draw a fresh bot review with a new `DatabaseID`, bypassing dedup and consuming another review cycle on feedback that was never real. "I reviewed this and found nothing to change" is a complete, correct response — say so in your output and stop there.

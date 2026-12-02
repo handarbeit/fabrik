@@ -71,7 +71,7 @@ func (a *overseerActor) MoveParked(p localapi.MoveParkedParams) (*localapi.Actio
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	t, err := a.resolve(p.Issue)
+	t, err := a.resolveOrLookup(p.Issue)
 	if err != nil {
 		return nil, err
 	}

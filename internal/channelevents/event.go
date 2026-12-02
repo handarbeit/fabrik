@@ -34,10 +34,14 @@ const (
 	LandingVerificationFailed EventType = "landing-verification-failed"
 	ClaudeUsageLimited        EventType = "claude-usage-limited"
 	ClaudeUsageLimitLifted    EventType = "claude-usage-limit-lifted"
-	DaemonUnreachable         EventType = "daemon-unreachable"
-	DaemonReachable           EventType = "daemon-reachable"
-	PipelineStalled           EventType = "pipeline-stalled"
-	PipelineResumed           EventType = "pipeline-resumed"
+	// ClaudeAuthFailed / ClaudeAuthRestored bracket the account-wide Claude
+	// authentication hold (#2642, ADR 2642): one of each per episode.
+	ClaudeAuthFailed   EventType = "claude-auth-failed"
+	ClaudeAuthRestored EventType = "claude-auth-restored"
+	DaemonUnreachable  EventType = "daemon-unreachable"
+	DaemonReachable    EventType = "daemon-reachable"
+	PipelineStalled    EventType = "pipeline-stalled"
+	PipelineResumed    EventType = "pipeline-resumed"
 	// ItemAdded, ColumnChanged and Closed are the lifecycle events (#2123): a new
 	// managed open item arrived on the board after startup; an item's board
 	// Status changed; an issue was closed.
@@ -172,6 +176,8 @@ var catalog = map[EventType]Info{
 	LandingVerificationFailed: {},
 	ClaudeUsageLimited:        {AccountWide: true},
 	ClaudeUsageLimitLifted:    {AccountWide: true},
+	ClaudeAuthFailed:          {Immediate: true, AccountWide: true},
+	ClaudeAuthRestored:        {Immediate: true, AccountWide: true},
 	DaemonUnreachable:         {Immediate: true, AccountWide: true, ShimGenerated: true},
 	DaemonReachable:           {AccountWide: true, ShimGenerated: true},
 	PipelineStalled:           {Immediate: true, AccountWide: true},
@@ -208,7 +214,7 @@ func Subscribable() []EventType {
 		ValidateSettled, DecisionPending, SettlementWithdrawn, LabelApplied, LabelRemoved, Paused, AwaitingInput, AwaitingInputStale,
 		Escalated, Stalled, CycleLimitNear, MergeTrainEjected, MergeTrainFailed, CITimeout,
 		ReviewTimeout, Merged, BlockerCleared, ChildrenSpawned, LandingVerificationFailed,
-		ClaudeUsageLimited, ClaudeUsageLimitLifted, DaemonUnreachable, DaemonReachable,
+		ClaudeUsageLimited, ClaudeUsageLimitLifted, ClaudeAuthFailed, ClaudeAuthRestored, DaemonUnreachable, DaemonReachable,
 		PipelineStalled, PipelineResumed,
 		ItemAdded, ColumnChanged, Closed,
 		RetryStarved, RetryResumed, ItemWedged, ItemUnwedged,

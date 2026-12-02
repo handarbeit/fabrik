@@ -2684,6 +2684,13 @@ func (e *Engine) resolveConflictWithClaude(ctx context.Context, repoKey string, 
 	if err := usageLimited(); err != nil {
 		return false, nil, err
 	}
+	// Claude authentication hold (ADR 2642): a pre-check only. The probe is claimed at
+	// the innermost gate below, right before the invocation; while no probe is due
+	// this is "not attempted" — no ejection, no recordTrial, no bisect fallback.
+	if _, blocked := e.claudeAuthDispatchBlocked(e.now()); blocked {
+		e.logf(memberItem.Number, "claude-auth", "Claude authentication hold active; skipping conflict resolution for #%d\n", memberItem.Number)
+		return false, nil, errAuthHeldNotAttempted
+	}
 
 	comment := buildTrainConflictComment(memberItem, prSHA, generatedPaths)
 	if opts.CatchUpBaseSHA != "" {
@@ -2719,8 +2726,19 @@ func (e *Engine) resolveConflictWithClaude(ctx context.Context, repoKey string, 
 		release()
 		return false, nil, ferr
 	}
+	authAdmit, authProbe := e.claudeAuthGate(e.now())
+	if !authAdmit {
+		release()
+		return false, nil, errAuthHeldNotAttempted
+	}
 	_, _, _, err = e.claude.InvokeForComments(ctx, conflictResolutionStage(holdingStg), memberItem, []gh.Comment{comment}, trainWorkDir, opts)
 	release()
+	e.observeAuthOutcome(memberItem.Number, err, authProbe)
+	var authErr *claudeAuthFailedError
+	if errors.As(err, &authErr) {
+		// Could not authenticate: the conflict was never examined (ADR 2642).
+		return false, nil, errAuthHeldNotAttempted
+	}
 	var limitErr *claudeUsageLimitError
 	if errors.As(err, &limitErr) {
 		e.activateClaudeUsageLimit(memberItem.Number, limitErr, e.now())
@@ -2849,7 +2867,7 @@ func trainCancelled(ctx context.Context, err error) bool {
 	// errDrainingNotAttempted (#2259): the SIGHUP drain refused a new conflict
 	// resolution with ctx still live; it is the same "could not attempt" verdict.
 	// errForgeHeldNotAttempted (#2393): the forge-unreachable hold, same verdict.
-	return err != nil && (ctx.Err() != nil || errors.Is(err, errDrainingNotAttempted) || errors.Is(err, errForgeHeldNotAttempted))
+	return err != nil && (ctx.Err() != nil || errors.Is(err, errDrainingNotAttempted) || errors.Is(err, errForgeHeldNotAttempted) || errors.Is(err, errAuthHeldNotAttempted))
 }
 
 // finalizeConflictResolution inspects trainWorkDir after a conflict-resolution

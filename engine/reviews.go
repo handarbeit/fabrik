@@ -1562,6 +1562,10 @@ func (e *Engine) buildReviewBodyCommentsFromReviews(item gh.ProjectItem, reviews
 			// review was fetched without one, in which case the reaction sites
 			// skip exactly as they do for any other DatabaseID-less synthetic.
 			ReactionNodeID: c.review.NodeID,
+			// The commit the review was submitted against (#2646), so the
+			// comment-review prompt can mark a body written against a non-head
+			// commit. Empty when the review carries none: nothing is marked.
+			CommitOID: c.review.CommitID,
 		})
 	}
 	return out
@@ -1692,10 +1696,11 @@ func (e *Engine) buildReviewFeedbackComments(item gh.ProjectItem) []gh.Comment {
 // doc comment for why this split exists.
 //
 // R8 decision: a review body has no thread and therefore no GitHub-computed
-// isOutdated signal — CommitID (the SHA a review was submitted against) is
-// only ever populated via the REST path (FetchPRReviews), not the GraphQL
-// latestReviews selection the default-branch path uses, so comparing it
-// against the PR's current head SHA would require a schema change. Every
+// isOutdated signal — CommitID (the SHA a review was submitted against) was
+// historically only populated via the REST path (FetchPRReviews); the GraphQL
+// latestReviews selection now carries it too (#2646 copies it into the
+// synthetic comment's CommitOID for the prompt marking only), but the gate
+// decision below is unchanged and does not compare it with the head. Every
 // review-body comment is therefore treated as always-current-head — an
 // explicit, documented simplification (see adrs/1375-review-authority-reinvoke-not-pause.md),
 // not an oversight. This is over-conservative, not unsafe: at worst it holds

@@ -916,3 +916,21 @@ func TestManagedReposIgnoresMalformedRepoKeys(t *testing.T) {
 		t.Fatalf("managedRepos() = %v, want [owner/real]", got)
 	}
 }
+
+// A read tool stays cache-only (no GitHub call) but its not_found says the issue
+// may be a board item not yet polled, with the health mirror's next-poll time (#2644).
+func TestLocalAPIStatusNotFoundNamesNextPoll(t *testing.T) {
+	e := apiEngine(t, 0)
+	e.seedAPIItem(t, 1, "Implement")
+	b := e.LocalAPIBackend()
+	_, err := b.Status(localapi.StatusParams{Issue: "owner/repo#99"})
+	if err == nil || !strings.Contains(err.Error(), "not polled yet") || strings.Contains(err.Error(), "next poll due") {
+		t.Errorf("unknown next poll: %v", err)
+	}
+	due := e.now().Add(5 * time.Minute)
+	e.health.setNextPollDue(due, "")
+	_, err = b.Status(localapi.StatusParams{Issue: "owner/repo#99"})
+	if err == nil || !strings.Contains(err.Error(), due.UTC().Format(time.RFC3339)) {
+		t.Errorf("known next poll: %v", err)
+	}
+}

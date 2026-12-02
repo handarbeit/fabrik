@@ -28,11 +28,12 @@ func (e *Engine) findNewComments(item gh.ProjectItem) []gh.Comment {
 //
 // botOptedIn decides whether a bot-authored comment is feedback (#2552, ADR
 // 2552): a comment whose author is a bot login (gh.IsBotLogin) is dropped unless
-// botOptedIn(author) is true. A nil predicate opts no bot in. The drop is
+// botOptedIn(comment) is true (an opted-in bot's strict Pruefer diff-too-large
+// notice is dropped too, #2647). A nil predicate opts no bot in. The drop is
 // derived state — nothing is written for the skipped comment (R5). Every caller
 // passes Engine.botCommentOptIn so all readers agree
 // (TestBotCommentOptInAgreesAcrossReaders, TestFilterNewCommentsCallersPassTheOptIn).
-func filterNewComments(comments []gh.Comment, processed func(id string) bool, botOptedIn func(author string) bool) []gh.Comment {
+func filterNewComments(comments []gh.Comment, processed func(id string) bool, botOptedIn func(c gh.Comment) bool) []gh.Comment {
 	var newComments []gh.Comment
 	for _, c := range comments {
 		// Skip comments we've already processed
@@ -263,6 +264,13 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 	if e.recordUsageHoldCooldown(item) {
 		e.logf(item.Number, "claude-limit", "Claude usage limited; dispatch held account-wide; skipping comment review\n")
 		return didNotRunAccountUsageLimited, nil
+	}
+
+	// Claude authentication hold (ADR 2642): the same full no-op while no probe is
+	// due; the item is re-admitted at the next probe time.
+	if e.recordAuthHoldCooldown(item) {
+		e.logf(item.Number, "claude-auth", "Claude authentication hold active; skipping comment review\n")
+		return didNotRunAuthHold, nil
 	}
 
 	// Forge-unreachable hold (#2393): same position and effect as the usage-limit
@@ -648,6 +656,15 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 		// frequency-based thresholds, which stay unchanged (R2, Acceptance).
 		// This early return bypasses checkNoOpCommentCycle/checkCommentBreaker
 		// entirely for this cycle, mirroring the usage-limit exclusion above.
+		// An unusable Claude login (ADR 2642) is account-wide like the usage limit:
+		// bypass both comment breakers (it says nothing about this issue's thread),
+		// charge nothing and wait for the next probe.
+		var authErr *claudeAuthFailedError
+		if errors.As(err, &authErr) {
+			e.logf(item.Number, "claude-auth", "claude comment review could not authenticate; not counted toward the comment circuit breaker\n")
+			e.recordAuthHoldCooldown(item)
+			return didNotRunAuthHold, nil
+		}
 		var toolsDeniedErr *claudeToolsDeniedError
 		if errors.As(err, &toolsDeniedErr) {
 			toolsDeniedCount, willEscalate := e.recordToolsDeniedDetection(item, stage, toolsDeniedErr.ToolNames, toolsDeniedErr.Denials)
@@ -1015,6 +1032,11 @@ func (e *Engine) runCommentExtensionLoop(ctx context.Context, stage *stages.Stag
 	currentBudget := firstBudget
 	for {
 		invokeOpts.MaxTurnsOverride = currentBudget
+		admit, authProbe := e.claudeAuthGate(e.now())
+		if !admit {
+			err = authHeldRefusal()
+			break
+		}
 		var invOutput string
 		var invUsage TokenUsage
 		invOutput, completed, invUsage, err = e.claude.InvokeForComments(ctx, stage, *item, comments, workDir, invokeOpts)
@@ -1026,6 +1048,7 @@ func (e *Engine) runCommentExtensionLoop(ctx context.Context, stage *stages.Stag
 		if claudeProcessStarted(err) {
 			e.noteClaudeStarted(*item)
 		}
+		e.observeAuthOutcome(item.Number, authObservedErr(err, completed), authProbe)
 
 		var limitErr *claudeUsageLimitError
 		if errors.As(err, &limitErr) {
