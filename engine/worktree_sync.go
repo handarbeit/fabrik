@@ -129,6 +129,31 @@ func (wm *WorktreeManager) setReconciled(issueNumber int, sha string) {
 	wm.reconciled[issueNumber] = sha
 }
 
+// setStartHead records (sha != "") or forgets the remote head a worker's run starts from
+// (#2643). Called with wm.mu held.
+func (wm *WorktreeManager) setStartHead(issueNumber int, sha string) {
+	if sha == "" {
+		delete(wm.startHeads, issueNumber)
+		return
+	}
+	if wm.startHeads == nil {
+		wm.startHeads = make(map[int]string)
+	}
+	wm.startHeads[issueNumber] = sha
+}
+
+// StartHead returns the remote head the current worker run started from ("" = none).
+func (wm *WorktreeManager) StartHead(issueNumber int) string {
+	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	return wm.startHeads[issueNumber]
+}
+
+// SetWorkerRebaseLeaseDisabledForTest neutralises the worker-rebase leased push (#2643).
+func (wm *WorktreeManager) SetWorkerRebaseLeaseDisabledForTest(disabled bool) {
+	wm.workerRebaseLeaseDisabled.Store(disabled)
+}
+
 // remoteHead reads the branch head on origin with `git ls-remote`. present=false with a nil
 // error is a positive "the ref does not exist" (success and no matching line); any failure
 // is err and must never be read as absence (R2). Called with wm.mu held.
@@ -222,6 +247,7 @@ func (wm *WorktreeManager) classifyBranch(wtDir, remoteRef, baseBranch string) (
 // changes nothing; only a diverged branch is an error.
 func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber int) (SyncReport, error) {
 	skip := func(reason string) (SyncReport, error) {
+		wm.setStartHead(issueNumber, "") // a skipped sync proves nothing about what the worker starts from (#2643)
 		wm.logf(issueNumber, "worktree", "issue-branch sync skipped: %s\n", reason)
 		return SyncReport{Outcome: SyncSkipped, Reason: reason}, nil
 	}
@@ -242,6 +268,7 @@ func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber
 	}
 	if !present {
 		wm.setReconciled(issueNumber, "")
+		wm.setStartHead(issueNumber, "")
 		return SyncReport{Outcome: SyncSkipped, Reason: "remote branch absent"}, nil
 	}
 	local, err := gitRevParse(wtDir, "HEAD")
@@ -250,6 +277,7 @@ func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber
 	}
 	if local == remote {
 		wm.setReconciled(issueNumber, remote)
+		wm.setStartHead(issueNumber, remote)
 		return SyncReport{Outcome: SyncEqual}, nil
 	}
 	if err := wm.fetchBranchAndBase(branch, baseBranch); err != nil {
@@ -267,6 +295,7 @@ func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber
 	switch rel {
 	case relEqual:
 		wm.setReconciled(issueNumber, fetched)
+		wm.setStartHead(issueNumber, fetched)
 		return SyncReport{Outcome: SyncEqual}, nil
 	case relLocalBehind:
 		if out, err := gitOutputIn(wtDir, "merge", "--ff-only", fetched); err != nil {
@@ -274,6 +303,7 @@ func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber
 		}
 		wm.logf(issueNumber, "worktree", "local %s was behind origin — fast-forwarded %s to %s\n", branch, shortSHA(local), shortSHA(fetched))
 		wm.setReconciled(issueNumber, fetched)
+		wm.setStartHead(issueNumber, fetched)
 		return SyncReport{Outcome: SyncFastForwarded}, nil
 	case relLocalSubsumed:
 		if out, err := gitOutputIn(wtDir, "reset", "--hard", fetched); err != nil {
@@ -281,12 +311,15 @@ func (wm *WorktreeManager) syncIssueBranch(wtDir, baseBranch string, issueNumber
 		}
 		wm.logf(issueNumber, "worktree", "local %s holds nothing origin lacks (rule %s) — reset %s to the remote head %s\n", branch, rule, shortSHA(local), shortSHA(fetched))
 		wm.setReconciled(issueNumber, fetched)
+		wm.setStartHead(issueNumber, fetched)
 		return SyncReport{Outcome: SyncReset}, nil
 	case relRemoteSubsumed:
 		wm.logf(issueNumber, "worktree", "local %s holds unpushed work and origin holds nothing it lacks — keeping local (%s, remote %s)\n", branch, shortSHA(local), shortSHA(fetched))
 		wm.setReconciled(issueNumber, fetched)
+		wm.setStartHead(issueNumber, fetched)
 		return SyncReport{Outcome: SyncKeptLocal}, nil
 	}
+	wm.setStartHead(issueNumber, "")
 	wm.logf(issueNumber, "worktree", "REFUSING to work on %s: local %s and remote %s each hold commits the other lacks — nothing rebased, reset or pushed\n", branch, shortSHA(local), shortSHA(fetched))
 	return SyncReport{Outcome: SyncDiverged}, &BranchDivergedError{Branch: branch, LocalHead: local, RemoteHead: fetched}
 }
@@ -315,7 +348,7 @@ func (wm *WorktreeManager) PushVerified(issueNumber int, baseBranch string) erro
 	branch := wm.branchName(issueNumber)
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		lease, skip, err := wm.verifyForPush(wtDir, branch, baseBranch, issueNumber)
+		lease, skip, workerRebase, err := wm.verifyForPush(wtDir, branch, baseBranch, issueNumber)
 		if err != nil {
 			return err
 		}
@@ -332,9 +365,13 @@ func (wm *WorktreeManager) PushVerified(issueNumber int, baseBranch string) erro
 		if pushErr == nil {
 			if head, err := gitRevParse(wtDir, "HEAD"); err == nil {
 				wm.setReconciled(issueNumber, head)
+				wm.setStartHead(issueNumber, head)
 				if o, err := gitOutputIn(wtDir, "update-ref", "refs/remotes/origin/"+branch, head); err != nil {
 					wm.logf(issueNumber, "worktree", "warn: could not advance the remote-tracking ref after the push: %s\n", o)
 				}
+			}
+			if workerRebase {
+				wm.logf(issueNumber, "worktree", "worker rebase onto base: leased on start head %s\n", lease)
 			}
 			wm.logf(issueNumber, "worktree", "pushed %s to origin\n", branch)
 			return nil
@@ -350,49 +387,122 @@ func (wm *WorktreeManager) PushVerified(issueNumber int, baseBranch string) erro
 }
 
 // verifyForPush decides what PushVerified does: the lease value to push with, or skip=true when
-// there is nothing to publish. A divergence is returned as *BranchDivergedError. wm.mu held.
-func (wm *WorktreeManager) verifyForPush(wtDir, branch, baseBranch string, issueNumber int) (lease string, skip bool, err error) {
+// there is nothing to publish. workerRebase reports that the lease is the recorded start head of
+// a worker's conflict-resolving rebase (#2643). A divergence is returned as *BranchDivergedError.
+// wm.mu held.
+func (wm *WorktreeManager) verifyForPush(wtDir, branch, baseBranch string, issueNumber int) (lease string, skip, workerRebase bool, err error) {
 	remote, present, err := wm.remoteHead(branch)
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %v", ErrPushUnverified, err)
+		return "", false, false, fmt.Errorf("%w: %v", ErrPushUnverified, err)
 	}
 	if !present {
-		return "", false, nil // lease "ref:" — the ref must not exist
+		return "", false, false, nil // lease "ref:" — the ref must not exist
 	}
 	if wm.reconciled[issueNumber] == remote {
-		return remote, false, nil
+		return remote, false, false, nil
 	}
 	local, err := gitRevParse(wtDir, "HEAD")
 	if err != nil {
-		return "", false, fmt.Errorf("%w: resolving local HEAD: %v", ErrPushUnverified, err)
+		return "", false, false, fmt.Errorf("%w: resolving local HEAD: %v", ErrPushUnverified, err)
 	}
 	if local == remote {
 		wm.setReconciled(issueNumber, remote)
-		return "", true, nil
+		return "", true, false, nil
 	}
 	if err := wm.fetchBranchAndBase(branch, baseBranch); err != nil {
-		return "", false, fmt.Errorf("%w: %v", ErrPushUnverified, err)
+		return "", false, false, fmt.Errorf("%w: %v", ErrPushUnverified, err)
 	}
 	tracking := "refs/remotes/origin/" + branch
 	fetched, err := gitRevParse(wtDir, tracking)
 	if err != nil {
-		return "", false, fmt.Errorf("%w: resolving %s: %v", ErrPushUnverified, tracking, err)
+		return "", false, false, fmt.Errorf("%w: resolving %s: %v", ErrPushUnverified, tracking, err)
 	}
 	rel, rule, doubt := wm.classifyBranch(wtDir, tracking, baseBranch)
 	if doubt != "" {
-		return "", false, fmt.Errorf("%w: %s", ErrPushUnverified, doubt)
+		return "", false, false, fmt.Errorf("%w: %s", ErrPushUnverified, doubt)
 	}
 	switch rel {
 	case relEqual:
 		wm.setReconciled(issueNumber, fetched)
-		return "", true, nil
+		return "", true, false, nil
 	case relLocalBehind, relLocalSubsumed:
 		wm.logf(issueNumber, "worktree", "nothing to publish: local %s holds nothing origin lacks (rule %s; local %s, remote %s) — push skipped\n", branch, rule, shortSHA(local), shortSHA(fetched))
-		return "", true, nil
+		return "", true, false, nil
 	case relRemoteSubsumed:
-		return fetched, false, nil
+		return fetched, false, false, nil
 	}
-	return "", false, &BranchDivergedError{Branch: branch, LocalHead: local, RemoteHead: fetched}
+	if start, why := wm.workerRebaseLeaseOK(wtDir, branch, baseBranch, issueNumber, remote, fetched, local); why == "" {
+		return start, false, true, nil
+	} else if start != "" {
+		wm.logf(issueNumber, "worktree", "worker rebase lease not applicable (start head %s): %s\n", shortSHA(start), why)
+	}
+	return "", false, false, &BranchDivergedError{Branch: branch, LocalHead: local, RemoteHead: fetched}
+}
+
+// workerRebaseLeaseOK is the #2643 rule: a worker that rebased the issue branch onto base
+// (resolving conflicts, so no content-equivalence test matches the remote's copies) may publish
+// with a lease on the head it started from, provided the remote still holds exactly that head.
+// It returns the start head and why=="" when every condition holds; otherwise why names the
+// failing one (start is the recorded head, "" when none or the rule is disabled). Any git
+// error is doubt and refuses. Called with wm.mu held, after fetchBranchAndBase.
+//
+//	(b) the live remote head and the fetched tracking ref both equal the start head;
+//	(a) the local branch contains the fetched origin/<base>;
+//	(c) every remote commit the local lacks is reachable from the start head and not in base;
+//	(d) the worktree is clean with no operation in progress.
+func (wm *WorktreeManager) workerRebaseLeaseOK(wtDir, branch, baseBranch string, issueNumber int, remote, fetched, local string) (start, why string) {
+	if wm.workerRebaseLeaseDisabled.Load() {
+		return "", "rule disabled"
+	}
+	start = wm.startHeads[issueNumber]
+	if start == "" {
+		return "", "no start head recorded"
+	}
+	if remote != start || fetched != start {
+		return start, fmt.Sprintf("the remote moved since the worker started (remote %s, fetched %s)", shortSHA(remote), shortSHA(fetched))
+	}
+	baseRef := "refs/remotes/origin/" + baseBranch
+	if !isAncestor(wtDir, baseRef, "HEAD") {
+		return start, "the local branch does not contain origin/" + baseBranch
+	}
+	if ok, reason := remoteHoldsNothingNewSince(wtDir, start, remote, local, baseRef); !ok {
+		return start, reason
+	}
+	busy, err := wm.worktreeBusyReason(wtDir, branch)
+	if err != nil {
+		return start, err.Error()
+	}
+	if busy != "" {
+		return start, busy
+	}
+	return start, ""
+}
+
+// remoteHoldsNothingNewSince reports whether every commit remote holds that local lacks is
+// reachable from start and absent from base — i.e. the remote holds nothing the worker has not
+// seen. A git error is "not ok" (doubt).
+func remoteHoldsNothingNewSince(dir, start, remote, local, baseRef string) (bool, string) {
+	missing, err := gitStdoutIn(dir, "rev-list", remote, "^"+local)
+	if err != nil {
+		return false, fmt.Sprintf("listing remote-only commits: %s", missing)
+	}
+	if strings.TrimSpace(missing) == "" {
+		return true, ""
+	}
+	seen, err := gitStdoutIn(dir, "rev-list", start, "^"+baseRef)
+	if err != nil {
+		return false, fmt.Sprintf("listing commits reachable from the start head: %s", seen)
+	}
+	known := map[string]bool{}
+	for _, c := range strings.Fields(seen) {
+		known[c] = true
+	}
+	for _, c := range strings.Fields(missing) {
+		if !known[c] {
+			return false, fmt.Sprintf("the remote holds %s, which is not reachable from the start head or is part of base", shortSHA(c))
+		}
+	}
+	return true, ""
 }
 
 // isLeaseRejection reports whether git's push output is a lease failure: the remote ref no

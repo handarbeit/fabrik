@@ -308,7 +308,7 @@ func TestVerifyForPush_SkipsContextShiftedLocal(t *testing.T) {
 
 	wm.mu.Lock()
 	defer wm.mu.Unlock()
-	_, skip, err := wm.verifyForPush(wtDir, "fabrik/issue-7", "main", 7)
+	_, skip, _, err := wm.verifyForPush(wtDir, "fabrik/issue-7", "main", 7)
 	if err != nil || !skip {
 		t.Fatalf("verifyForPush skip=%v err=%v, want skip=true (a push would rewind the remote)", skip, err)
 	}

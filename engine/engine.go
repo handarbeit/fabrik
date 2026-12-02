@@ -478,6 +478,7 @@ type Engine struct {
 	replayEquivalenceDisabledForTest      bool                                      // test seam: SetReplayEquivalenceDisabledForTest (#2517); guarded by mu, applied to managers registered later too
 	branchSyncDisabledForTest             bool                                      // test seam: SetBranchSyncDisabledForTest (#2295); guarded by mu, applied to managers registered later too
 	bareLeasePushForTest                  bool                                      // test seam: SetBareLeasePushForTest (#2295); guarded by mu, applied to managers registered later too
+	workerRebaseLeaseDisabledForTest      bool                                      // test seam: SetWorkerRebaseLeaseDisabledForTest (#2643); guarded by mu, applied to managers registered later too
 	scratchExemptDisabledForTest          bool                                      // test seam: SetCatchUpScratchExemptDisabledForTest (#2615); guarded by mu
 	staleRefCleanupDisabledForTest        bool                                      // test seam: SetStaleRefCleanupDisabledForTest (#2615); guarded by mu
 	pureRebaseDisabledForTest             bool                                      // test seam: SetCatchUpPureRebaseDisabledForTest (#2150); guarded by mu, applied to managers registered later too
@@ -1100,6 +1101,7 @@ func (e *Engine) RegisterWorktreeManagerForTest(nameWithOwner string, wm *Worktr
 	wm.restoreContentCheckDisabled.Store(e.restoreContentCheckDisabledForTest)
 	wm.replayEquivalenceDisabled.Store(e.replayEquivalenceDisabledForTest)
 	wm.bareLeasePush.Store(e.bareLeasePushForTest)
+	wm.workerRebaseLeaseDisabled.Store(e.workerRebaseLeaseDisabledForTest)
 	e.worktreeManagers[nameWithOwner] = wm
 }
 
@@ -1303,6 +1305,7 @@ func (e *Engine) registerWorktrees(nameWithOwner, baseDir, worktreeRoot string) 
 	wm.restoreContentCheckDisabled.Store(e.restoreContentCheckDisabledForTest)
 	wm.replayEquivalenceDisabled.Store(e.replayEquivalenceDisabledForTest)
 	wm.bareLeasePush.Store(e.bareLeasePushForTest)
+	wm.workerRebaseLeaseDisabled.Store(e.workerRebaseLeaseDisabledForTest)
 	e.worktreeManagers[nameWithOwner] = wm
 	return wm
 }

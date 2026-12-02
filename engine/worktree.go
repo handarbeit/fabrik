@@ -38,6 +38,9 @@ type WorktreeManager struct {
 	bareLeasePush      atomic.Bool    // test seam: restores the pre-#2295 bare --force-with-lease push (#2295)
 	prePushHook        func()         // test seam: runs between PushVerified's verification and its push (#2295)
 	reconciled         map[int]string // issue number -> remote head last reconciled with the local branch (#2295); guarded by mu
+
+	workerRebaseLeaseDisabled atomic.Bool    // test seam: neutralises the worker-rebase leased push (#2643)
+	startHeads                map[int]string // issue number -> remote head a worker's run started from (#2643); guarded by mu
 }
 
 // EnsureWorktreeOption carries caller-known facts into EnsureWorktree. The
@@ -534,6 +537,7 @@ func (wm *WorktreeManager) EnsureWorktree(issueNumber int, baseBranch string, sk
 	wm.writeGitExclude(wtDir, issueNumber)
 	if adoptedHead != "" {
 		wm.setReconciled(issueNumber, adoptedHead) // the local branch starts at the remote head
+		wm.setStartHead(issueNumber, adoptedHead)
 	}
 	if branchPreexisted && !eo.noSync {
 		// A stale local branch reused for a fresh worktree (#2295): the same sync, on a clean tree.
@@ -715,6 +719,7 @@ func (wm *WorktreeManager) CleanupWorktree(issueNumber int, deleteBranch bool) e
 	}
 
 	wm.setReconciled(issueNumber, "")
+	wm.setStartHead(issueNumber, "")
 	wm.logf(issueNumber, "worktree", "cleaned up\n")
 	return nil
 }
