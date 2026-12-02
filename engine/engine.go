@@ -421,6 +421,7 @@ type Engine struct {
 	holdingReviewCtxOff       atomic.Bool            // test seam: SetHoldingStageReviewContextDisabledForTest (#2525)
 	declinedReviewPauseOff    atomic.Bool            // test seam: SetDeclinedReviewPauseDisabledForTest (#2466)
 	liveOverlayOff            atomic.Bool            // test seam: SetLiveOverlayDisabledForTest (#2350)
+	overseerLookupOff         atomic.Bool            // test seam: SetOverseerLiveLookupDisabledForTest (#2644)
 	liveApplyOff              atomic.Bool            // test seam: SetLiveReadApplyDisabledForTest (#2350)
 	depLiveReadOff            atomic.Bool            // test seam: SetDependencyLiveReadDisabledForTest (#2350)
 	reviewConfirmLiveOff      atomic.Bool            // test seam: SetReviewConfirmLiveDisabledForTest (#2350)

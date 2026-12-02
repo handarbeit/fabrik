@@ -97,6 +97,9 @@ type overseerTarget struct {
 	item gh.ProjectItem // minimal item for the write helpers
 }
 
+// resolve is the strict, cache-only resolution: revalidate, advance and
+// set_blocked_by act on items already in the pipeline, which are cached. A miss
+// is not_found. promote, set_autonomy and move_parked use resolveOrLookup.
 func (a *overseerActor) resolve(issue string) (*overseerTarget, error) {
 	repo, number, err := localAPIBackend{e: a.e}.resolveIssue(issue)
 	if err != nil {
@@ -106,7 +109,12 @@ func (a *overseerActor) resolve(issue string) (*overseerTarget, error) {
 	if !ok {
 		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is not an item this daemon manages", issueRef(repo, number))
 	}
-	st := snap.State()
+	return a.guardTarget(snap.State())
+}
+
+// guardTarget applies the guards every resolved item goes through, whether it
+// came from the cache or from a live lookup: a PR and a closed item are refused.
+func (a *overseerActor) guardTarget(st itemstate.ItemState) (*overseerTarget, error) {
 	t := &overseerTarget{st: st, ref: issueRef(st.Repo, st.Number)}
 	if st.IsPR {
 		return nil, localapi.Errorf(localapi.CodeNotFound, "%s is a pull request, not a managed issue", t.ref)
@@ -246,7 +254,7 @@ func (a *overseerActor) Promote(p localapi.PromoteParams) (*localapi.ActionResul
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	t, err := a.resolve(p.Issue)
+	t, err := a.resolveOrLookup(p.Issue)
 	if err != nil {
 		return nil, err
 	}
@@ -369,7 +377,7 @@ func (a *overseerActor) SetAutonomy(p localapi.SetAutonomyParams) (*localapi.Act
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	t, err := a.resolve(p.Issue)
+	t, err := a.resolveOrLookup(p.Issue)
 	if err != nil {
 		return nil, err
 	}
