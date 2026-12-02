@@ -42,7 +42,11 @@ func (e *Engine) reviewGateHoldsAdvance(item gh.ProjectItem, stage *stages.Stage
 		return false
 	}
 	e.holdLandingForReview(item, "%s", h.Msg)
-	e.noteGateHold(item, gateReview, "review gate blocks the advance", nil)
+	reason := "review gate blocks the advance"
+	if h.Reason != "" {
+		reason = h.Reason // #2648: name the unresolved-thread count and reviewer
+	}
+	e.noteGateHold(item, gateReview, reason, nil)
 	e.store.Apply(itemstate.CooldownRecorded{
 		Repo:   itemOwnerRepoString(item, e.defaultRepo()),
 		Number: item.Number,
