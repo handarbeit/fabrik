@@ -293,3 +293,23 @@ func TestAuthHold_SlotDeferredProbeCandidateDoesNotCoolTheRest(t *testing.T) {
 		t.Error("the probe must still be claimable after a slot-deferred poll")
 	}
 }
+
+// Review follow-up (ADR 2642): the episode counter restarts at 1 in every process
+// while the hub persists dedup keys across restarts, so the key must also carry the
+// hold's start time or a later process's first episode would be dropped.
+func TestAuthHold_ChannelDedupKeyIsUniqueAcrossProcesses(t *testing.T) {
+	first := claudeAuthInfo{Episode: 1, Since: time.Date(2026, 12, 1, 12, 0, 0, 1, time.UTC), NextProbeAt: time.Now()}
+	afterRestart := claudeAuthInfo{Episode: 1, Since: first.Since.Add(36 * time.Hour), NextProbeAt: time.Now()}
+
+	a := claudeAuthFailedEvent(first, first.Since, false).DedupKey
+	b := claudeAuthFailedEvent(afterRestart, afterRestart.Since, false).DedupKey
+	if a == "" || a == b {
+		t.Errorf("claude-auth-failed keys must differ across processes: %q vs %q", a, b)
+	}
+	if ra, rb := claudeAuthDedupKey("claude-auth-restored", 1, first.Since), claudeAuthDedupKey("claude-auth-restored", 1, afterRestart.Since); ra == rb {
+		t.Errorf("claude-auth-restored keys must differ across processes: %q", ra)
+	}
+	if claudeAuthFailedEvent(first, first.Since, false).DedupKey != a {
+		t.Error("the key must be stable for one episode")
+	}
+}

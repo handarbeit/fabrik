@@ -319,8 +319,10 @@ func (ce *channelEvents) checkClaudeLimit() {
 
 // checkClaudeAuth emits claude-auth-failed / claude-auth-restored on the edge of the
 // account-wide Claude authentication hold (#2642, ADR 2642): exactly one event
-// per episode, however many invocations failed or were refused. The dedup key is
-// episode-unique, so the hub's persisted dedup cannot swallow a later episode.
+// per episode, however many invocations failed or were refused. The episode
+// counter restarts at 1 in every process while the hub persists dedup keys
+// across restarts, so the dedup key also carries the hold's start time
+// (RFC3339Nano): an episode of a later process can never collide with an earlier one.
 func (ce *channelEvents) checkClaudeAuth() {
 	e := ce.e
 	info, held := e.claudeAuthHeldInfo()
@@ -328,16 +330,22 @@ func (ce *channelEvents) checkClaudeAuth() {
 	switch {
 	case held && ce.authEpisode != info.Episode:
 		ce.authEpisode = info.Episode
+		ce.authSince = info.Since
 		ce.enqueueDerived([]channelevents.Event{claudeAuthFailedEvent(info, now, false)})
 	case !held && ce.authEpisode != 0:
-		ep := ce.authEpisode
-		ce.authEpisode = 0
+		ep, since := ce.authEpisode, ce.authSince
+		ce.authEpisode, ce.authSince = 0, time.Time{}
 		ce.enqueueDerived([]channelevents.Event{{
 			Type: channelevents.ClaudeAuthRestored, At: now, Meta: map[string]string{"episode": strconv.Itoa(ep)},
-			DedupKey: "claude-auth-restored:" + strconv.Itoa(ep),
+			DedupKey: claudeAuthDedupKey("claude-auth-restored", ep, since),
 			Content:  "Claude authentication restored: dispatch resumes",
 		}})
 	}
+}
+
+// claudeAuthDedupKey is `<type>:<episode>:<hold start, RFC3339Nano UTC>`.
+func claudeAuthDedupKey(typ string, episode int, since time.Time) string {
+	return typ + ":" + strconv.Itoa(episode) + ":" + since.UTC().Format(time.RFC3339Nano)
 }
 
 func claudeAuthFailedEvent(info claudeAuthInfo, now time.Time, catchUp bool) channelevents.Event {
@@ -350,7 +358,7 @@ func claudeAuthFailedEvent(info claudeAuthInfo, now time.Time, catchUp bool) cha
 		ev.Content = "(catch-up) " + ev.Content
 		ev.Meta["catch_up"] = "true"
 	} else {
-		ev.DedupKey = "claude-auth-failed:" + strconv.Itoa(info.Episode)
+		ev.DedupKey = claudeAuthDedupKey("claude-auth-failed", info.Episode, info.Since)
 	}
 	return ev
 }

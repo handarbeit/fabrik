@@ -106,6 +106,9 @@ type channelEvents struct {
 	// authEpisode is the open Claude authentication hold episode (0 = none), so one
 	// event is published per episode however many invocations failed (ADR 2642).
 	authEpisode int
+	// authSince is that hold's start time, kept for the restored event's dedup key
+	// (the hold's own record is gone once it lifts).
+	authSince time.Time
 	// pollEp / partEp are the open pipeline stall episodes (#2124); in memory
 	// only, so a still-stalled daemon re-raises after a restart.
 	pollEp stallEpisode
