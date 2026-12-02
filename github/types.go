@@ -164,6 +164,12 @@ type ProjectItem struct {
 	// LinkedPRResolvedThreadCount is the number of review threads on the linked PR
 	// that are currently resolved. Used by progress detection during turn extension.
 	LinkedPRResolvedThreadCount int
+	// LinkedPRThreadsOmitted is the number of review threads on the linked PR
+	// that were not read because the per-PR thread bound was reached (#2645,
+	// ADR 2645). GitHub returns threads oldest-first, so the omitted threads
+	// are the newest. Zero means every thread was read. A deep-owned fact:
+	// written by the item-details read only.
+	LinkedPRThreadsOmitted int
 
 	// LinkedPRIsMergeQueueEnabled is true when the repository has the merge queue
 	// feature enabled. Zero (false) when no queue exists or the field was not fetched.

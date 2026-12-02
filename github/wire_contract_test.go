@@ -65,6 +65,12 @@ var wireContractRegistry = []wireOperation{
 	{"fetchNodeCommentsQuery", []string{fetchNodeCommentsQuery}},
 	{"fetchNodeLabelsQuery", []string{fetchNodeLabelsQuery}},
 	{"fetchNodeBlockedByQuery", []string{fetchNodeBlockedByQuery}},
+
+	// review_threads.go
+	{"fetchNodeReviewThreadsQuery", []string{fetchNodeReviewThreadsQuery}},
+	{"fetchThreadCommentsQuery", []string{fetchThreadCommentsQuery}},
+
+	// project.go (continued)
 	{"fetchProjectUpdatedAtQuery", []string{fetchProjectUpdatedAtQuery}},
 	{"fetchProjectItemStatusQuery", []string{fetchProjectItemStatusQuery}},
 	{"fetchProjectItemStatusBatchQuery", []string{fetchProjectItemStatusBatchQuery}},
