@@ -2310,6 +2310,12 @@ func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments
 		}
 	}
 
+	// ADR 2645: the review-thread read is bounded; say so rather than letting
+	// the list above read as complete.
+	if n := item.LinkedPRThreadsOmitted; n > 0 {
+		b.WriteString(fmt.Sprintf("**Note:** %d review thread(s) on this PR were not read because the PR has more threads than Fabrik reads (the newest threads are the ones left out). Address the threads listed above, then check the PR's remaining open review threads on GitHub.\n\n", n))
+	}
+
 	b.WriteString("---\n\n")
 	if baseBranch != "" {
 		b.WriteString(fmt.Sprintf("The repository's default base branch is `%s`.\n\n", baseBranch))
