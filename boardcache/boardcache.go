@@ -254,6 +254,7 @@ func snapshotToProjectItem(snap itemstate.Snapshot) gh.ProjectItem {
 		pi.LinkedPRReviewRequests = s.LinkedPR.ReviewRequests
 		pi.LinkedPRReviewThreadComments = s.LinkedPR.ThreadComments
 		pi.LinkedPRResolvedThreadCount = s.LinkedPR.ResolvedThreadCount
+		pi.LinkedPRThreadsOmitted = s.LinkedPR.ThreadsOmitted
 		pi.LinkedPRIsMergeQueueEnabled = s.LinkedPR.IsMergeQueueEnabled
 		pi.LinkedPRIsInMergeQueue = s.LinkedPR.IsInMergeQueue
 		pi.LinkedPRMergeQueueEntry = cloneMergeQueueEntry(s.LinkedPR.MergeQueueEntry)
@@ -1005,7 +1006,7 @@ func (c *CacheImpl) FetchProjectBoard(owner, repo string, projectNum int, ownerT
 // FetchItemDetails copies cached deep fields into the passed item pointer.
 // Deep fields: Body, URL, Author, Assignees, BlockedBy, Comments, LinkedPRNumber,
 // LinkedPRHeadSHA, LinkedPRReviewRequests, LinkedPRReviews, LinkedPRReviewThreadComments,
-// LinkedPRResolvedThreadCount.
+// LinkedPRResolvedThreadCount, LinkedPRThreadsOmitted.
 //
 // Cache freshness contract: the cache is treated as authoritative only while the
 // fresh board's pi.UpdatedAt has not advanced past LastSeenSourceUpdatedAt (the
@@ -1773,6 +1774,7 @@ func copyDeepFieldsFromState(dst *gh.ProjectItem, s itemstate.ItemState) {
 		dst.LinkedPRReviewRequests = cloneReviewRequests(s.LinkedPR.ReviewRequests)
 		dst.LinkedPRReviewThreadComments = cloneComments(s.LinkedPR.ThreadComments)
 		dst.LinkedPRResolvedThreadCount = s.LinkedPR.ResolvedThreadCount
+		dst.LinkedPRThreadsOmitted = s.LinkedPR.ThreadsOmitted
 		dst.LinkedPRIsMergeQueueEnabled = s.LinkedPR.IsMergeQueueEnabled
 		dst.LinkedPRIsInMergeQueue = s.LinkedPR.IsInMergeQueue
 		dst.LinkedPRMergeQueueEntry = cloneMergeQueueEntry(s.LinkedPR.MergeQueueEntry)

@@ -380,7 +380,11 @@ type LinkedPRState struct {
 	// ThreadComments holds unresolved review-thread comments.
 	ThreadComments      []gh.Comment
 	ResolvedThreadCount int
-	CheckRuns           []gh.CheckRun
+	// ThreadsOmitted is the number of review threads not read because the
+	// per-PR thread bound was reached (#2645); 0 = every thread was read.
+	// Written by the item-details read only (a deep-owned fact).
+	ThreadsOmitted int
+	CheckRuns      []gh.CheckRun
 
 	// Facts and CIVerdict are the overseer-facing PR facts (#2122, ADR-2122).
 	// They are separate from State/Draft/Merged/Mergeable/MergeableState/
