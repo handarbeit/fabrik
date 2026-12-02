@@ -2,6 +2,7 @@ package simgh
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1546,4 +1547,43 @@ func issueUpdatedAt(t *testing.T, s *Sim, issueNumber int) time.Time {
 		t.Fatalf("issueLocked: %v", err)
 	}
 	return iss.updatedAt
+}
+
+// #2645: the sim's reader pages every thread by default; the unpaged-reader
+// seam reproduces the old first-page-of-50 view.
+func TestReviewThreadReader_PagedAndUnpaged(t *testing.T) {
+	for _, unpaged := range []bool{false, true} {
+		s, _ := seedBasicBoard(t)
+		const repo = "acme/widgets"
+		s.SeedCommit(repo, "fabrik/issue-7", map[string]string{"a.go": "package a\n"}, "work").
+			SeedPR(repo, PRSeed{Number: 42, Head: "fabrik/issue-7", Title: "Add a thing"})
+		s.SetReviewThreadPagingDisabledForTest(unpaged)
+		for i := 0; i < 50; i++ {
+			s.SeedResolvedReviewThread(repo, 42, "rev", fmt.Sprintf("old %d", i), "a.go", 1)
+		}
+		for i := 0; i < 35; i++ {
+			s.SeedReviewThreadComment(repo, 42, "rev", fmt.Sprintf("new %d", i), "a.go", 1)
+		}
+		s.SeedReviewThreadsOmitted(repo, 42, 3)
+		if err := s.Err(); err != nil {
+			t.Fatalf("seeding: %v", err)
+		}
+		item, err := s.FetchProjectItem("acme", "widgets", 7)
+		if err != nil {
+			t.Fatalf("FetchProjectItem: %v", err)
+		}
+		want := 35
+		if unpaged {
+			want = 0
+		}
+		if got := len(item.LinkedPRReviewThreadComments); got != want {
+			t.Errorf("unpaged=%v: unresolved thread comments = %d, want %d", unpaged, got, want)
+		}
+		if item.LinkedPRResolvedThreadCount != 50 {
+			t.Errorf("unpaged=%v: resolved = %d, want 50", unpaged, item.LinkedPRResolvedThreadCount)
+		}
+		if item.LinkedPRThreadsOmitted != 3 {
+			t.Errorf("unpaged=%v: omitted = %d, want 3", unpaged, item.LinkedPRThreadsOmitted)
+		}
+	}
 }

@@ -200,6 +200,7 @@ func (s *Sim) buildProjectItem(p *projectState, ref itemRef) (*gh.ProjectItem, e
 		item.LinkedPRReviews = latestReviewsByAuthor(linked.reviews, s.stickyDismissed)
 		item.LinkedPRReviewRequests = append([]gh.ReviewRequest(nil), linked.reviewRequests...)
 		item.LinkedPRResolvedThreadCount = linked.resolvedThreads
+		item.LinkedPRThreadsOmitted = linked.threadsOmitted
 		item.LinkedPRIsMergeQueueEnabled = r.mergeQueueEnabled
 		item.LinkedPRIsInMergeQueue = linked.inMergeQueue
 		if linked.queueEntry != nil {
@@ -212,10 +213,21 @@ func (s *Sim) buildProjectItem(p *projectState, ref itemRef) (*gh.ProjectItem, e
 		// Only unresolved threads surface: the engine treats these as
 		// outstanding feedback, and a resolved thread is exactly the signal
 		// that the feedback was addressed.
+		// The engine reader pages every review thread (ADR 2645), so by default
+		// every thread surfaces. The unpaged-reader seam reproduces the old
+		// first-page-of-50 view: only the 50 oldest threads are read, so on a
+		// long PR whose early threads are resolved the later ones vanish.
+		visible, resolvedVisible := s.visibleThreadsLocked(linked)
 		for _, c := range linked.reviewThreadComment {
+			if visible != nil && !visible[c.reviewThreadID] {
+				continue
+			}
 			if !c.threadResolved {
 				item.LinkedPRReviewThreadComments = append(item.LinkedPRReviewThreadComments, c.toGH())
 			}
+		}
+		if visible != nil {
+			item.LinkedPRResolvedThreadCount = resolvedVisible
 		}
 		item.UpdatedAt = laterOf(item.UpdatedAt, linked.updatedAt)
 		item.LinkedPRUpdatedAt = linked.updatedAt

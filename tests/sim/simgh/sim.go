@@ -153,6 +153,11 @@ type Sim struct {
 	// is sticky against a later COMMENTED). Test-only; guarded by mu.
 	stickyDismissed bool
 
+	// unpagedThreadReader restores the pre-ADR-2645 review-thread reader, which
+	// asked GitHub for the first 50 threads and never followed a cursor
+	// (#2645). See SetReviewThreadPagingDisabledForTest.
+	unpagedThreadReader bool
+
 	// baseDir is the directory holding every backing bare repository. Callers
 	// normally pass t.TempDir().
 	baseDir string
