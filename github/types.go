@@ -267,8 +267,9 @@ type Comment struct {
 	// Only meaningful for review-thread comments (ReviewThreadID non-empty).
 	IsOutdated bool
 	// CommitOID is the SHA the review-thread comment was originally posted
-	// against (GraphQL originalCommit.oid). Empty for non-thread comments and
-	// when GitHub returned null. Used to attribute a finding to a specific PR
+	// against (GraphQL originalCommit.oid). It is also set on a synthetic
+	// review-body comment, from the review's own commit (#2646). Empty for
+	// other comments and when GitHub returned null. Used to attribute a finding to a specific PR
 	// head, e.g. to recognise a review of a merge-train catch-up push (#2044).
 	CommitOID string
 }
