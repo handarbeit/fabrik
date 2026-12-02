@@ -1,13 +1,16 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	gh "github.com/handarbeit/fabrik/github"
 	"github.com/handarbeit/fabrik/internal/claudeprofile"
+	"github.com/handarbeit/fabrik/internal/itemstate"
 	"github.com/handarbeit/fabrik/warnings"
 )
 
@@ -250,5 +253,43 @@ func TestAuthHold_ProbeAuthFailureAfterClearReestablishes(t *testing.T) {
 	}
 	if _, ok := authWarningEntry(t); !ok {
 		t.Error("warnings-panel entry missing after re-establishing the hold")
+	}
+}
+
+// Review follow-up (ADR 2642): a probe-due poll whose first candidate cannot get a
+// worker slot admits nothing, so it must neither claim the probe nor cool the
+// remaining candidates for a probe interval.
+func TestAuthHold_SlotDeferredProbeCandidateDoesNotCoolTheRest(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng, start := cooldownAdmissionEngine(t, client)
+	eng.SetClaudeAuthProbeIntervalForTest(5 * time.Minute)
+	t.Cleanup(func() { _ = warnings.Resolve(claudeAuthWarningType + ":" + claudeAuthWarningSubject) })
+
+	eng.observeAuthOutcome(1, authFail(), false)
+	eng.SetClock(stubClock{t: start.Add(6 * time.Minute)}) // a probe is due
+
+	items := []gh.ProjectItem{
+		{Number: 91, Title: "A", Status: "Research"},
+		{Number: 92, Title: "B", Status: "Research"},
+	}
+	for _, it := range items {
+		eng.store.Apply(itemstate.ItemDeepFetched{Repo: cooldownTestRepo, Number: it.Number, FreshState: it})
+	}
+	for len(eng.sem) < cap(eng.sem) { // every worker slot busy
+		eng.sem <- struct{}{}
+	}
+
+	n, deferred := eng.dispatchCandidates(context.Background(), cooldownAdmissionBoard(items[0]), items)
+	if n != 0 || len(deferred) != 2 {
+		t.Fatalf("dispatched=%d deferred=%v, want 0 dispatched and both slot-deferred", n, deferred)
+	}
+	for _, it := range items {
+		snap, _ := eng.store.Get(cooldownTestRepo, it.Number)
+		if got := snap.CooldownAt("retry-backoff"); !got.IsZero() {
+			t.Errorf("#%d cooled until %v although no probe candidate held a slot", it.Number, got)
+		}
+	}
+	if _, probe := eng.claudeAuthGate(eng.now()); !probe {
+		t.Error("the probe must still be claimable after a slot-deferred poll")
 	}
 }

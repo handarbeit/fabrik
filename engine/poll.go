@@ -2271,14 +2271,15 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 		if s := stages.FindStage(e.cfg.Stages, item.Status); s != nil && !s.CleanupWorktree {
 			if until, blocked := e.claudeAuthDispatchBlocked(e.now()); blocked || authProbeAdmitted {
 				if !blocked {
-					until = e.now().Add(e.claudeAuthProbeIntervalValue())
+					// A probe candidate already holds a slot this poll but has not
+					// claimed the probe yet, so this candidate waits only one short
+					// recheck, never a full probe interval: if the head candidate ends
+					// without reaching the innermost gate, the next poll re-admits it.
+					until = e.now().Add(e.mergeGateRecheckInterval())
 				}
 				e.noteAuthHoldCooldown(item, until)
 				authBlocked++
 				continue
-			}
-			if _, held := e.claudeAuthHeldInfo(); held {
-				authProbeAdmitted = true
 			}
 		}
 		// Acquire a semaphore slot without blocking (#2114). With every slot busy
@@ -2290,6 +2291,14 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 			deferredKeys = append(deferredKeys, iKey)
 			deferredNums = append(deferredNums, fmt.Sprintf("#%d", item.Number))
 			continue
+		}
+		// The probe candidate is marked admitted only once it holds a slot and is
+		// about to get a worker; a slot-deferred candidate admits nothing, so it
+		// cannot starve the probe or cool the rest of the poll.
+		if s := stages.FindStage(e.cfg.Stages, item.Status); s != nil && !s.CleanupWorktree {
+			if _, held := e.claudeAuthHeldInfo(); held {
+				authProbeAdmitted = true
+			}
 		}
 		startTime := time.Now()
 		// Apply WorkerEntered synchronously before the goroutine starts so that
