@@ -2226,6 +2226,18 @@ func buildPrompt(stage *stages.Stage, issue gh.ProjectItem, newComments []gh.Com
 	return b.String()
 }
 
+// olderHeadLine returns the advisory marking for a finding written against a
+// commit other than the PR head (#2646, ADR 2646), or "" when nothing should be
+// said: an unknown commit, an unknown head, or the same commit. An unknown head
+// is never read as "non-head". The marking is a hint only; the review-feedback
+// skills tell the worker to check the finding against its own head.
+func olderHeadLine(commitOID, headSHA string) string {
+	if commitOID == "" || headSHA == "" || commitOID == headSHA {
+		return ""
+	}
+	return fmt.Sprintf("**Written against commit:** %s (not the current head %s)\n", shortSHA(commitOID), shortSHA(headSHA))
+}
+
 func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments []gh.Comment, baseBranch string) string {
 	var b strings.Builder
 
@@ -2278,6 +2290,7 @@ func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments
 			} else {
 				b.WriteString(fmt.Sprintf("**File:** `%s`\n", c.Path))
 			}
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
 			if c.DiffHunk != "" {
 				b.WriteString("**Diff context:**\n```diff\n")
 				b.WriteString(c.DiffHunk)
@@ -2304,9 +2317,13 @@ func buildCommentReviewPrompt(stage *stages.Stage, item gh.ProjectItem, comments
 			// reuses an existing, if inherently incomplete
 			// (suffix/prefix/literal allow-list), detector rather than
 			// adding a new one.
-			b.WriteString(fmt.Sprintf("**@%s** (%s) [Bot Review Finding]:\n%s\n\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04"), c.Body))
+			b.WriteString(fmt.Sprintf("**@%s** (%s) [Bot Review Finding]:\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04")))
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
+			b.WriteString(c.Body + "\n\n")
 		} else {
-			b.WriteString(fmt.Sprintf("**@%s** (%s):\n%s\n\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04"), c.Body))
+			b.WriteString(fmt.Sprintf("**@%s** (%s):\n", c.Author, c.CreatedAt.Format("2006-01-02 15:04")))
+			b.WriteString(olderHeadLine(c.CommitOID, item.LinkedPRHeadSHA))
+			b.WriteString(c.Body + "\n\n")
 		}
 	}
 
