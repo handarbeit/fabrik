@@ -578,8 +578,9 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 	// #2643: HEAD moved during the pass, so publish it. A worker that rebased onto base to
 	// resolve a conflict and did not push would otherwise leave the branch diverged from its
 	// remote and the next sync would pause the item. Placed before either editing-label
-	// removal, like the restore above, so every exit is covered. Skipped on cancellation.
-	if headChanged && ctx.Err() == nil {
+	// removal, like the restore above, so every exit is covered. Skipped on cancellation and
+	// when the worker errored without completing: an unfinished pass's HEAD is not published.
+	if headChanged && ctx.Err() == nil && (err == nil || invCompleted) {
 		e.pushCommentPassHead(item, wm)
 	}
 

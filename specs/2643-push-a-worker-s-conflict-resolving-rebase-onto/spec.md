@@ -18,7 +18,7 @@ The first scope was a new lease rule in `verifyForPush` (a lease on a recorded w
 1. **Push after the pass:** after a comment-review or reinvoke pass, if HEAD moved during the pass and the worktree is clean and idle (`worktreeBusyReason`), the engine pushes through `pushBranchUnlessQueued` (so `pushVerified`).
 2. **Existing guards stay in front, unchanged:** the merge-queue skip, the merged-PR skip and the #2089 zero-ahead guard.
 3. **No new lease rule:** the push relies on the existing `remote == reconciled` lease (the sync records the remote head it handed the worker). The `workerRebaseLeaseOK` rule and its start-head record are removed.
-4. **Unchanged cases:** a pass that leaves HEAD unchanged pushes nothing (`RestoreUnpushedRebase` still covers it). A moved HEAD on a dirty or busy tree pushes nothing and does not change the pause state. A cancelled context pushes nothing.
+4. **Unchanged cases:** a pass that leaves HEAD unchanged pushes nothing (`RestoreUnpushedRebase` still covers it). A moved HEAD on a dirty or busy tree pushes nothing and does not change the pause state. A cancelled context pushes nothing. A worker that errored without completing pushes nothing: an unfinished pass's HEAD is not published.
 5. **Real divergence still fails closed:** a remote that moved during the pass and holds work the local lacks is refused as diverged and paused as today; an unreadable remote is `ErrPushUnverified`; a second lease rejection is `ErrPushLeaseRejected`. Nothing is ever pushed with a plain force.
 6. **Seam:** a per-Engine seam, `SetCommentPassPushDisabledForTest`, restores the previous behaviour.
 
@@ -75,7 +75,7 @@ Someone else pushes to the issue branch during the pass. The engine must not ove
 - **FR-001**: After a comment or reinvoke pass in which HEAD moved, the engine MUST push the issue branch through `pushBranchUnlessQueued` when the worktree is clean and idle.
 - **FR-002**: The merge-queue skip, merged-PR skip and zero-ahead guard MUST run before this push, unchanged.
 - **FR-003**: The engine MUST NOT add a new lease rule; the existing `remote == reconciled` lease and the ADR 2295 fetch-and-classify path apply.
-- **FR-004**: A moved HEAD on a dirty or busy worktree, an unchanged HEAD, and a cancelled context MUST push nothing; the first MUST NOT change the pause state.
+- **FR-004**: A moved HEAD on a dirty or busy worktree, an unchanged HEAD, a cancelled context, and a worker that errored without completing MUST push nothing; the first MUST NOT change the pause state.
 - **FR-005**: The engine MUST NOT push with an unconditional force in any path.
 - **FR-006**: The behaviour MUST be switchable off per Engine through `SetCommentPassPushDisabledForTest`.
 - **FR-007**: The behaviour MUST be documented in `docs/state-machine.md`, `CLAUDE.md` and an ADR numbered for this issue (2643, amending ADR 2150, 2295 and 2517); `docs/llms-full.txt` MUST be regenerated.

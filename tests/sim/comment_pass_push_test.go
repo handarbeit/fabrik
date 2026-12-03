@@ -32,7 +32,7 @@ func gitIn(dir string, args ...string) (string, error) {
 // rebasingCommentPass is the Validate comment-review script: rebase onto origin/main, resolve
 // shared.txt and continue, leaving the push to the engine. after runs last and may dirty the
 // tree or move the remote. rebase=false leaves HEAD where it started.
-func rebasingCommentPass(rebase bool, after func(workDir string)) simclaude.CommentScript {
+func rebasingCommentPass(rebase, fail bool, after func(workDir string)) simclaude.CommentScript {
 	return func(ctx context.Context, stage *stages.Stage, issue gh.ProjectItem, comments []gh.Comment, workDir string, opts engine.InvokeOptions) (string, bool, engine.TokenUsage, error) {
 		usage := engine.TokenUsage{InputTokens: 100, OutputTokens: 20, TurnsUsed: 2, MaxTurns: 15}
 		if rebase {
@@ -56,6 +56,9 @@ func rebasingCommentPass(rebase bool, after func(workDir string)) simclaude.Comm
 		}
 		if after != nil {
 			after(workDir)
+		}
+		if fail {
+			return "", false, usage, &scriptGitError{out: "worker failed after rebasing", err: os.ErrInvalid}
 		}
 		return "Rebased onto origin/main and resolved the conflict in shared.txt.\n", false, usage, nil
 	}
@@ -92,6 +95,12 @@ func divergenceComments(t *testing.T, env *Env, num int) int {
 // neutralises the fix; rebase says whether the worker rebases (false: HEAD stays); after runs
 // inside the worker after its git work.
 func runCommentPassScenario(t *testing.T, pushOff, rebase bool, after func(env *Env, num int, workDir string)) commentPassOutcome {
+	return runCommentPassScenarioFail(t, pushOff, rebase, false, after)
+}
+
+// runCommentPassScenarioFail is runCommentPassScenario with a worker that errors after its git
+// work when fail is set.
+func runCommentPassScenarioFail(t *testing.T, pushOff, rebase, fail bool, after func(env *Env, num int, workDir string)) commentPassOutcome {
 	t.Helper()
 	env := rebaseScenarioEnv(t)
 	env.Engine.SetCommentPassPushDisabledForTest(pushOff)
@@ -100,7 +109,7 @@ func runCommentPassScenario(t *testing.T, pushOff, rebase bool, after func(env *
 	env.Claude.ForStage("Validate", noCommitValidate())
 
 	var num int
-	env.Claude.ForStageComments("Validate", rebasingCommentPass(rebase, func(workDir string) {
+	env.Claude.ForStageComments("Validate", rebasingCommentPass(rebase, fail, func(workDir string) {
 		if after != nil {
 			after(env, num, workDir)
 		}
@@ -222,5 +231,16 @@ func TestCommentPassPush_UnmovedHeadPushesNothing(t *testing.T) {
 	}
 	if o.passPaused || o.passDivergence != 0 {
 		t.Fatalf("paused=%v divergence=%d right after a pass that left HEAD unchanged", o.passPaused, o.passDivergence)
+	}
+}
+
+// A pass whose worker errored after committing (here: after a conflict-resolving rebase)
+// did not finish its work: its HEAD is not published. The successful pass in
+// TestCommentPassPush_ConflictResolvedRebaseIsPublished is the same scenario with the push.
+func TestCommentPassPush_ErroredPassPushesNothing(t *testing.T) {
+	t.Parallel()
+	o := runCommentPassScenarioFail(t, false, true, true, nil)
+	if o.passRemote != o.orig {
+		t.Fatalf("remote moved %s -> %s after a worker that errored: an unfinished pass must not be published", o.orig, o.passRemote)
 	}
 }
