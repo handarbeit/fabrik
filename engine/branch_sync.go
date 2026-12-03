@@ -71,32 +71,6 @@ func (e *Engine) SetBareLeasePushForTest(enabled bool) {
 	}
 }
 
-// SetWorkerRebaseLeaseDisabledForTest neutralises the worker-rebase leased push (#2643) on
-// every registered worktree manager (non-vacuity seam): a conflict-resolved rebase is then
-// refused as diverged, as before the rule.
-func (e *Engine) SetWorkerRebaseLeaseDisabledForTest(disabled bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.workerRebaseLeaseDisabledForTest = disabled
-	for _, wm := range e.worktreeManagers {
-		wm.workerRebaseLeaseDisabled.Store(disabled)
-	}
-}
-
-// ForgetReconciledHeadsForTest drops every manager's reconciled-head record, keeping the
-// worker start heads: the in-memory record the first push would trust is gone, so the push
-// must take the fetch-and-classify path (#2643 test seam; the sim cannot otherwise reach the
-// state, which a restart or cleanup produces only together with the start head).
-func (e *Engine) ForgetReconciledHeadsForTest() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, wm := range e.worktreeManagers {
-		wm.mu.Lock()
-		wm.reconciled = nil
-		wm.mu.Unlock()
-	}
-}
-
 // pushVerified is the common tail of the three push wrappers (R4/R5): it pushes the issue
 // branch with an explicit lease on a verified remote head. A divergence refuses the push and,
 // when pause is true, pauses the item; a cancelled worker's push (pause=false) only logs, as

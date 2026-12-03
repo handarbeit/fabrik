@@ -575,6 +575,14 @@ func (e *Engine) processCommentsClassified(ctx context.Context, board *gh.Projec
 		}
 	}
 
+	// #2643: HEAD moved during the pass, so publish it. A worker that rebased onto base to
+	// resolve a conflict and did not push would otherwise leave the branch diverged from its
+	// remote and the next sync would pause the item. Placed before either editing-label
+	// removal, like the restore above, so every exit is covered. Skipped on cancellation.
+	if headChanged && ctx.Err() == nil {
+		e.pushCommentPassHead(item, wm)
+	}
+
 	if line := formatStatsLogLine(usage); line != "" {
 		e.logf(item.Number, "stats", "%s\n", line)
 	}
@@ -1111,9 +1119,9 @@ func (e *Engine) publishCommentOutput(owner, repo string, item gh.ProjectItem, s
 		if err := e.updateIssueBody(item, owner, repo, updatedBody); err != nil {
 			e.logf(item.Number, "warn", "could not update issue body: %v\n", err)
 		}
-		// Persist the canonical body as specs/<N>-<slug>/spec.md (ADR 2034). Comment
-		// rounds never push on their own, so push only when a commit was made —
-		// clarification rounds then reach the remote. Skipped on FABRIK_NO_WORK_NEEDED.
+		// Persist the canonical body as specs/<N>-<slug>/spec.md (ADR 2034). Push
+		// only when the spec commit was made — clarification rounds then reach the remote.
+		// Skipped on FABRIK_NO_WORK_NEEDED.
 		if !noWorkNeeded && e.persistSpec(item, stage, workDir, updatedBody) {
 			if pushErr := e.pushBranchUnlessQueued(item, e.worktreesFor(item.Repo)); errors.Is(pushErr, ErrPushSkippedPRMerged) {
 				e.logf(item.Number, "push", "spec commit not pushed: %v\n", pushErr)

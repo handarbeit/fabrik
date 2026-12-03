@@ -414,3 +414,13 @@ func isAncestor(dir, ancestor, descendant string) bool {
 	cmd.Dir = dir
 	return cmd.Run() == nil
 }
+
+// BusyReason reports why issue N's worktree is not clean and idle (uncommitted tracked
+// changes, untracked files outside Fabrik's scratch paths, an operation in progress, or the
+// wrong branch checked out); "" means it is. A git error is returned, never read as clean.
+// It takes wm.mu, as the callers that already hold it call worktreeBusyReason directly.
+func (wm *WorktreeManager) BusyReason(issueNumber int) (string, error) {
+	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	return wm.worktreeBusyReason(wm.worktreeDir(issueNumber), wm.branchName(issueNumber))
+}
