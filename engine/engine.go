@@ -412,6 +412,7 @@ type Engine struct {
 	stageGateHadChecksOff     atomic.Bool            // test seam: SetStageGateHadChecksShortcutDisabledForTest (#2593)
 	landing                   landingState           // merge-train landing settle wait, keep-green-trial seams and failure-comment dedup (#2297)
 	pushGuardDisabled         atomic.Bool            // test seam: SetPushZeroAheadGuardDisabledForTest (#2089)
+	commentPassPushDisabled   atomic.Bool            // test seam: SetCommentPassPushDisabledForTest (#2643)
 	issueBodyWriteThroughOff  atomic.Bool            // test seam: SetIssueBodyWriteThroughDisabledForTest (#2346)
 	cachelessWriteThroughOff  atomic.Bool            // test seam: SetCachelessWriteThroughDisabledForTest (#2350)
 	dispatchRereadOff         atomic.Bool            // test seam: SetDispatchRereadDisabledForTest (#2350)
