@@ -24,8 +24,9 @@ import (
 // it in the environment: runAppGitTokenWriter rewrites that file whenever
 // the refresh loop rotates the token, so a long-running worker's git picks
 // up the fresh token on its next credential lookup. This closes ADR-1713's
-// ~1h env-snapshot gap for git (it remains for the worker's GH_TOKEN, which
-// `gh` reads from the environment only).
+// ~1h env-snapshot gap for git. The same file is the source for the worker's
+// `gh` shim (app_gh_shim.go, #2660, ADR 2660), which closes the gap for `gh`
+// too — and is therefore maintained under SSH git as well, not only HTTPS.
 
 // appGitCredentialMarker tags the helper value this file injects, so a later
 // exec of the engine (SIGHUP, self-upgrade — both syscall.Exec with the
@@ -217,39 +218,66 @@ func (e *Engine) runAppGitTokenWriter(ctx context.Context, tokenFn func() string
 }
 
 // setUpAppGitCredential runs at startup (Run()), after the refresh loops
-// have started. It always strips a previous exec's injected entries; it
-// injects fresh ones only under App auth with HTTPS git (httpsGit — neither
-// git_ssh nor a global HTTPS→SSH insteadOf rewrite). Under that combination
-// setUpGitHubAppAuth has already failed startup unless the installation
-// grants contents:write, so the token the helper serves can push.
+// have started. It always strips a previous exec's injected entries. Under
+// App auth it then maintains the installation-token file whichever git
+// transport is in use (#2660: the worker's `gh` shim reads it too), and it
+// injects the credential-helper entries only with HTTPS git (httpsGit —
+// neither git_ssh nor a global HTTPS→SSH insteadOf rewrite). Under that
+// combination setUpGitHubAppAuth has already failed startup unless the
+// installation grants contents:write, so the token the helper serves can push.
 func (e *Engine) setUpAppGitCredential(ctx context.Context, httpsGit bool) error {
-	if e.ghAppAuth == nil || !httpsGit || e.hostClient == nil {
+	e.appTokenFile = ""
+	if e.ghAppAuth == nil || e.hostClient == nil {
 		// hostClient is nil only for NewWithDeps-built test engines.
-		// No helper is injected this run, so a token file a previous App-HTTPS
-		// run left behind (see runAppGitTokenWriter) is removed now, at startup,
+		// No token file is maintained this run, so one a previous App run
+		// left behind (see runAppGitTokenWriter) is removed now, at startup,
 		// before any worker exists.
-		if e.fabrikDir != "" {
-			if err := os.Remove(AppGitTokenPath(e.fabrikDir)); err != nil && !os.IsNotExist(err) {
-				e.logf(0, "github-app", "warning: removing stale git token file: %v", err)
-			}
-		}
+		claudeGHShimDir = ""
+		e.removeStaleAppTokenFile()
 		return applyGitConfigEnv("")
 	}
 	tokenFn := e.hostClient.Token
 	tok := tokenFn()
 	if tok == "" {
-		return fmt.Errorf("GitHub App auth: no installation token available for HTTPS git credentials")
+		if httpsGit {
+			return fmt.Errorf("GitHub App auth: no installation token available for HTTPS git credentials")
+		}
+		// SSH git does not need the file; only the worker gh shim would.
+		claudeGHShimDir = ""
+		e.removeStaleAppTokenFile()
+		e.logf(0, "github-app", "warning: no installation token available for the worker gh shim; workers keep the spawn-time GH_TOKEN")
+		return applyGitConfigEnv("")
 	}
 	path := AppGitTokenPath(e.fabrikDir)
 	if err := writeAppGitToken(path, tok); err != nil {
-		return fmt.Errorf("GitHub App auth: writing HTTPS git token file: %w", err)
+		if httpsGit {
+			return fmt.Errorf("GitHub App auth: writing HTTPS git token file: %w", err)
+		}
+		claudeGHShimDir = ""
+		e.logf(0, "github-app", "warning: writing the installation token file: %v (workers keep the spawn-time GH_TOKEN for gh)", err)
+		return applyGitConfigEnv("")
+	}
+	e.appTokenFile = path
+	go e.runAppGitTokenWriter(ctx, tokenFn, path, tok)
+	e.setUpGHShim(path)
+	if !httpsGit {
+		return applyGitConfigEnv("")
 	}
 	if err := applyGitConfigEnv(path); err != nil {
 		return fmt.Errorf("GitHub App auth: injecting HTTPS git credential helper: %w", err)
 	}
-	go e.runAppGitTokenWriter(ctx, tokenFn, path, tok)
 	// Run() calls this after the TUI owns the terminal, so it must go through
 	// logf: a bare print lands on top of the display.
 	e.logf(0, "startup", "HTTPS git authenticates as the GitHub App installation (credential helper for https://github.com)\n")
 	return nil
+}
+
+// removeStaleAppTokenFile deletes a token file a previous run left behind.
+func (e *Engine) removeStaleAppTokenFile() {
+	if e.fabrikDir == "" {
+		return
+	}
+	if err := os.Remove(AppGitTokenPath(e.fabrikDir)); err != nil && !os.IsNotExist(err) {
+		e.logf(0, "github-app", "warning: removing stale installation token file: %v", err)
+	}
 }

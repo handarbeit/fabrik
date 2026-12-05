@@ -118,8 +118,10 @@ func TestRun_AppGitInjection_FollowsStoredDecisionNotLiveGitConfig(t *testing.T)
 			if v, ok := os.LookupEnv("GIT_CONFIG_COUNT"); ok {
 				t.Errorf("GIT_CONFIG_COUNT = %q: the stored ssh decision was overridden by live git config", v)
 			}
-			if _, err := os.Stat(AppGitTokenPath(eng.fabrikDir)); !os.IsNotExist(err) {
-				t.Errorf("token file present despite stored ssh decision (stat err %v)", err)
+			// The token file exists under SSH git too (#2660: the worker gh
+			// shim's source); only the credential-helper injection is HTTPS-only.
+			if _, err := os.Stat(AppGitTokenPath(eng.fabrikDir)); err != nil {
+				t.Errorf("token file missing under the stored ssh decision: %v", err)
 			}
 		})
 	})
