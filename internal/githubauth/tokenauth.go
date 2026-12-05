@@ -42,6 +42,10 @@ type Auth struct {
 
 	mu        sync.Mutex
 	expiresAt time.Time
+	// refreshMu serialises every mint (the background loop and EnsureFresh)
+	// so concurrent callers near expiry produce one mint, not several. It is
+	// held across the network call and is never taken while holding mu.
+	refreshMu sync.Mutex
 	// cancel stops this Auth's own RunRefreshLoop goroutine, set by
 	// startRefreshLoop when the loop is started. Read (under mu) by Stop,
 	// which a caller (e.g. Pruefer's Daemon.drainThenStopAuth, ADR-1640)
@@ -102,6 +106,26 @@ func (a *Auth) refresh() error {
 	return nil
 }
 
+// timeNow is the clock ensureFresh reads. Var so tests can pin "remaining
+// life" without waiting; production is time.Now.
+var timeNow = time.Now
+
+// ensureFresh mints a replacement token only if the current one has no more
+// than minRemaining of life left, returning whether it minted. The expiry is
+// re-checked after taking refreshMu, so of several concurrent callers that all
+// saw a stale token only the first mints (R4: one refresh, no stampede).
+func (a *Auth) ensureFresh(minRemaining time.Duration) (bool, error) {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	if a.ExpiresAt().Sub(timeNow()) > minRemaining {
+		return false, nil
+	}
+	if err := a.refresh(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ExpiresAt returns the current installation token's expiry, safe for
 // concurrent use alongside RunRefreshLoop.
 func (a *Auth) ExpiresAt() time.Time {
@@ -140,7 +164,8 @@ func (a *Auth) RunRefreshLoop(ctx context.Context, logf func(format string, args
 			return
 		case <-timer.C:
 		}
-		if err := a.refresh(); err != nil {
+		refreshed, err := a.ensureFresh(tokenRefreshMargin)
+		if err != nil {
 			if logf != nil {
 				logf("auth: installation token refresh failed, retrying in %s: %v", tokenRefreshRetryDelay, err)
 			}
@@ -151,6 +176,10 @@ func (a *Auth) RunRefreshLoop(ctx context.Context, logf func(format string, args
 				return
 			case <-retryTimer.C:
 			}
+			continue
+		}
+		if !refreshed {
+			// A forced EnsureFresh renewed the token while this loop slept.
 			continue
 		}
 		if logf != nil {
