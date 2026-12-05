@@ -749,13 +749,20 @@ Fix by adding the repo to the installation's "Only select repositories" list at 
 
 #### Worker `gh` CLI authentication
 
-Built-in stage skills (e.g. the `validate` skill's Pre-Completion Gate) shell out to the `gh` CLI directly. Under App auth, each Claude worker invocation is given a live, freshly-refreshed installation token as `GH_TOKEN`/`GITHUB_TOKEN` — read directly off the same client the engine's own API calls use, riding its background refresh loop — rather than a token copied once at startup. **Known limitation:** a single stage invocation whose wall time exceeds the installation token's ~1-hour lifetime can still see a now-expired value for the remainder of that one invocation, since a running child process's environment cannot be updated after it starts. This is a narrow edge case (`max_wall_time` at or beyond roughly an hour) and is not fully solved here — see [ADR-1713](../adrs/1713-engine-github-app-auth.md).
+Built-in stage skills (e.g. the `validate` skill's Pre-Completion Gate) shell out to the `gh` CLI directly. Installation tokens last about an hour and are renewed about 5 minutes before they expire, and a running process's environment cannot be updated, so a `GH_TOKEN` copied into the worker when it starts eventually goes stale. A worker started just before a renewal gets a token with only minutes left. Once it expires, `gh` fails with `HTTP 401: Bad credentials` and the worker quietly skips the steps that need it (resolving review threads, updating the PR description, reading merge state).
+
+Fabrik avoids this in two ways:
+
+- **`gh` always uses the current token.** At startup Fabrik installs a tiny `gh` wrapper in `.fabrik/state/gh-shim/` and puts that directory first on every worker's `PATH`. Each time the worker (or a Bash command it runs, a plugin hook or a sub-agent) starts `gh`, the wrapper reads the current installation token from `.fabrik/state/github-app-git-token`, sets `GH_TOKEN`/`GITHUB_TOKEN` from it and runs the real `gh`, which Fabrik located once at startup. The wrapper contains no secret and the token is never put on a command line, in a log or in stage output. The token file is kept up to date whichever way git connects (HTTPS or SSH).
+- **A worker never starts with a nearly expired token.** If the installation token has under 10 minutes left when a worker is spawned, Fabrik refreshes it first. If that refresh fails, the worker still starts with the current token and a warning is logged.
+
+If the token file is missing, empty or unreadable, the wrapper falls back to the token the worker started with and prints one line to stderr naming the file, so you can tell what happened. If no `gh` is found on Fabrik's `PATH` at startup, no wrapper is installed, a notice is logged, and workers keep the start-time token. PAT mode is unchanged: no wrapper, no `PATH` change. **Known limit:** a command that runs `gh` by absolute path, resets `PATH` or uses `env -i` skips the wrapper and keeps the start-time token. See [ADR-2660](../adrs/2660-worker-gh-current-installation-token.md), which supersedes the limitation accepted in [ADR-1713](../adrs/1713-engine-github-app-auth.md).
 
 The installation token carries the `actions:write` permission the engine requires at startup, so `gh run view --log-failed` and `gh run rerun` work for a worker's repo. The built-in CI-fix instructions (the `review` and `validate` skills) still use the Checks API (`gh api repos/{owner}/{repo}/commits/<sha>/check-runs` + `.../check-runs/<id>/annotations`), which runs on the `checks:read` scope — see [ADR-1756](../adrs/1756-worker-git-gh-surface-under-github-app-auth.md).
 
 #### Git under App auth
 
-Worktrees clone over HTTPS by default (`git_ssh: false`). Under App auth, Fabrik makes HTTPS git — the engine's own clone/fetch/push and every stage worker's — authenticate to `https://github.com` as the App installation, whatever credential helpers the host has configured (GCM, osxkeychain, `gh auth git-credential`). It does this by injecting a credential helper through git's `GIT_CONFIG_COUNT` environment mechanism at startup; the helper reads the installation token from `.fabrik/state/github-app-git-token`, which Fabrik rewrites whenever the token rotates, so a worker running longer than the token's ~1-hour lifetime still pushes. Pushes therefore appear as `<app-slug>[bot]`.
+Worktrees clone over HTTPS by default (`git_ssh: false`). Under App auth, Fabrik makes HTTPS git — the engine's own clone/fetch/push and every stage worker's — authenticate to `https://github.com` as the App installation, whatever credential helpers the host has configured (GCM, osxkeychain, `gh auth git-credential`). It does this by injecting a credential helper through git's `GIT_CONFIG_COUNT` environment mechanism at startup; the helper reads the installation token from `.fabrik/state/github-app-git-token`, which Fabrik rewrites whenever the token rotates, so a worker running longer than the token's ~1-hour lifetime still pushes. (The same file feeds the worker `gh` wrapper described above, so it is written under SSH git too.) Pushes therefore appear as `<app-slug>[bot]`.
 
 This requires the installation to grant **`contents: write`**, checked at startup along with the other permissions. Without it, startup fails:
 
@@ -4827,7 +4834,7 @@ below. `GH_TOKEN`/`GITHUB_TOKEN` is `--token`/`FABRIK_TOKEN`/`GITHUB_TOKEN` verb
 in PAT mode; under [GitHub App Authentication](#github-app-authentication) it is
 instead read live from the engine's own installation client at each invocation's
 env-build time, riding that client's background refresh loop — see that section's
-"Worker `gh` CLI authentication" for the one known edge case this doesn't cover.
+"Worker `gh` CLI authentication" for how `gh` keeps using the current token after a rotation.
 Everything else — anything outside the scrubbed namespace and
 not on the shadowed-keys list — passes through untouched. If you want a
 stage-specific variable to reach Claude reliably regardless of what's ambient,

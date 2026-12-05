@@ -194,8 +194,8 @@ func writeAppGitToken(path, token string) error {
 // file is 0600 in gitignored .fabrik/state, every start overwrites it before
 // git runs, and the token expires within an hour; the App private key that
 // mints it is already on disk under the same user. A stale file left by a
-// previous App-HTTPS run is removed at the next startup instead (see
-// setUpAppGitCredential), when no worker can be using it.
+// previous run is overwritten (App auth) or removed (PAT mode) at the next
+// startup instead (see setUpAppGitCredential), when no worker can be using it.
 func (e *Engine) runAppGitTokenWriter(ctx context.Context, tokenFn func() string, path, written string) {
 	ticker := time.NewTicker(appGitTokenRewriteInterval)
 	defer ticker.Stop()

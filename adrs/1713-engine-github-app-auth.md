@@ -110,7 +110,11 @@ only surface partway through a stage cycle, not at startup, looking like an unre
 API calls use — riding that client's background refresh loop (proactive ~5-minute-margin
 refresh) rather than adding a second minting path or goroutine.
 
-**Residual, accepted limitation**: a single invocation whose wall time exceeds the
+> **Superseded in part by [ADR 2660](2660-worker-gh-current-installation-token.md).** The
+> residual limitation described next no longer holds: a `gh` shim on the worker's `PATH`
+> reads the current token at each `gh` start, and a spawn near expiry refreshes first.
+
+**Residual, accepted limitation (historical, see above)**: a single invocation whose wall time exceeds the
 installation token's ~1-hour lifetime still captures a token at env-build time that can
 expire mid-run, since a running child process's environment variables cannot be updated
 after the fact. This is a narrow edge case (`max_wall_time` at or beyond roughly an hour,
