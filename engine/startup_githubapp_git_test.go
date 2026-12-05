@@ -88,6 +88,8 @@ func newAppAuthTestEngine(t *testing.T) *Engine {
 	eng := testEngine(t, client, &mockClaudeInvoker{})
 	eng.cfg.PollSeconds = 300
 	eng.ghAppAuth = reconciler
+	// Run() installs the worker gh shim into a package-level var (#2660).
+	t.Cleanup(func() { claudeGHShimDir = "" })
 	if err := os.MkdirAll(filepath.Join(dir, ".fabrik"), 0755); err != nil {
 		t.Fatal(err)
 	}

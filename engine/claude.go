@@ -506,11 +506,15 @@ var claudeGHToken string
 // true in PAT mode) leaves buildClaudeEnv's claudeGHToken injection exactly
 // as it was — R1/AC2 byte-identical behavior.
 //
-// Residual, accepted limitation: the value is read once, at this
-// invocation's env-build time — a single invocation whose wall time exceeds
-// the token's ~1h lifetime can still see a now-expired value for its
-// remaining `gh` calls, since a running child process's environment can't
-// be updated after the fact. See adrs/1713-engine-github-app-auth.md.
+// The value is read once, at this invocation's env-build time, and a running
+// child's environment cannot be updated — so it is only the spawn-time token.
+// Engine.workerGHToken (what New() installs here) first refreshes a token with
+// under 10 minutes left (R4, #2660), and a `gh` shim on the worker's PATH
+// (claudeGHShimDir, engine/app_gh_shim.go) makes every `gh` the worker starts
+// read the current token from the token file instead (R1). Remaining bypass:
+// a command that calls `gh` by absolute path, resets PATH or uses env -i keeps
+// the spawn-time value. See adrs/2660-worker-gh-current-installation-token.md,
+// which supersedes the gap accepted in adrs/1713-engine-github-app-auth.md.
 //
 // Single-Engine-per-process assumption: like claudeGHToken/claudeGHHost/
 // claudeAnthropicAPIKey below, this is a package-level global rather than an
@@ -1070,6 +1074,18 @@ func buildClaudeEnv(stage *stages.Stage, issue gh.ProjectItem, workDir string, o
 	}
 	if claudeGHHost != "" {
 		env = append(env, "GH_HOST="+claudeGHHost)
+	}
+	// Under App auth the `gh` shim directory goes first on the worker's PATH so
+	// every `gh` it (or a Bash command session, hook or sub-agent) starts reads
+	// the current installation token (#2660, ADR 2660). Emitted only when a
+	// shim was installed — PAT mode and a missing `gh` leave PATH untouched.
+	if claudeGHShimDir != "" {
+		cur, _ := envLookup(baseEnv, "PATH")
+		if cur == "" {
+			env = append(env, "PATH="+claudeGHShimDir)
+		} else {
+			env = append(env, "PATH="+claudeGHShimDir+string(os.PathListSeparator)+cur)
+		}
 	}
 
 	env = append(env, "FABRIK_ISSUE="+strconv.Itoa(issue.Number))

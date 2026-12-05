@@ -471,6 +471,18 @@ head into base. `MergePR` writes an actual two-parent merge commit onto the base
 ref, and only then flips `merged`. Commits-behind comes from `rev-list`. A fake
 that lets a test *declare* mergeability cannot catch a mergeability bug.
 
+## No sim twin for the worker `gh` shim (#2660)
+
+The worker `gh` shim and the spawn-time token refresh (`engine/app_gh_shim.go`,
+ADR 2660) have no `tests/sim` twin. The sim injects a `ClaudeInvoker` through
+`NewWithDeps` and never builds the real worker environment (`buildClaudeEnv`,
+`PATH`, the shim directory) or runs a real worker process, which is the same
+reasoning as #2470. The behaviour is pinned instead by `engine/app_gh_shim_test.go`
+(a real `sh` shim in front of a fake `gh`, token rotation, every fallback,
+argument/stdin/exit-code pass-through, PAT-mode environment identity, the R4
+refresh and token-leak checks) and `internal/githubauth/tokenauth_test.go`
+(`EnsureFresh`).
+
 ## What this layer is permanently blind to
 
 **GraphQL and REST wire correctness.** This is not a gap to be closed later in

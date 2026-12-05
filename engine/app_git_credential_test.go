@@ -219,8 +219,9 @@ func TestRun_GitHubAppAuth_GitSSH_StripsStaleHelper(t *testing.T) {
 	eng := newAppAuthTestEngine(t)
 	eng.hostClient = gh.NewClient("ghs_installation_token")
 	eng.cfg.GitSSH = true
-	// A previous App-HTTPS run no longer removes its token file at shutdown
-	// (#1847 review), so this start must remove the leftover itself.
+	// A previous run no longer removes its token file at shutdown (#1847
+	// review); under App auth this start overwrites the leftover with the live
+	// token (#2660: the worker gh shim reads the file under SSH git too).
 	if err := writeAppGitToken(AppGitTokenPath(eng.fabrikDir), "ghs_stale"); err != nil {
 		t.Fatal(err)
 	}
@@ -231,8 +232,12 @@ func TestRun_GitHubAppAuth_GitSSH_StripsStaleHelper(t *testing.T) {
 		if _, ok := os.LookupEnv("GIT_CONFIG_COUNT"); ok {
 			t.Errorf("GIT_CONFIG_COUNT still set (%q); stale helper not stripped", os.Getenv("GIT_CONFIG_COUNT"))
 		}
-		if _, err := os.Stat(AppGitTokenPath(eng.fabrikDir)); !os.IsNotExist(err) {
-			t.Errorf("token file present under git_ssh: a previous run's leftover was not removed at startup (stat err %v)", err)
+		data, err := os.ReadFile(AppGitTokenPath(eng.fabrikDir))
+		if err != nil {
+			t.Fatalf("token file missing under git_ssh: the worker gh shim has no source: %v", err)
+		}
+		if string(data) != "ghs_installation_token" {
+			t.Errorf("token file = %q, want the live installation token (stale leftover not replaced)", data)
 		}
 	})
 }
