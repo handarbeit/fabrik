@@ -536,8 +536,9 @@ func TestStageOutcome_Sim_NeutralisedLeavesInProgressLabel(t *testing.T) {
 	}
 }
 
-// R2 / FR-003: a removal that keeps failing for a non-outage reason keeps the record and holds
-// the completion label back; once it works the stage completes.
+// R2 / FR-003: a removal that keeps failing keeps the record and holds the completion label
+// back; once it works the stage completes. The fault is transport-class, so it is not counted
+// against the attempt bound (the counted case is TestClearOutcomeInProgress in package engine).
 func TestStageOutcome_Sim_FailingRemovalHoldsTheCompletionSignal(t *testing.T) {
 	t.Parallel()
 	env := stageOutcomeEnv(t)

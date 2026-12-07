@@ -462,6 +462,30 @@ func TestClearOutcomeInProgress(t *testing.T) {
 			t.Fatal("a rate-limited removal must not count against the attempt bound")
 		}
 	})
+	t.Run("hard failure is counted against the attempt bound", func(t *testing.T) {
+		hard := errors.New("GitHub API returned 403: Resource not accessible by integration")
+		client := &mockGitHubClient{removeLabelFromIssueFn: func(string, string, int, string) error { return hard }}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		eng.EnableStageOutcomesForTest(t.TempDir())
+		item := newItem(own)
+		rec := testOutcomeRecord()
+		rec.Repo = issueKeyRepo(item, eng)
+		if err := eng.stageOutcomes.put(rec); err != nil {
+			t.Fatal(err)
+		}
+		err := eng.clearOutcomeInProgress(item, rec)
+		if !errors.Is(err, hard) {
+			t.Fatalf("clearOutcomeInProgress = %v, want the permission error", err)
+		}
+		if !countsAgainstBound(err) {
+			t.Fatal("a permission-style removal failure must count against the attempt bound")
+		}
+		before := rec.Attempts
+		eng.noteOutcomeFailure(item, rec, err)
+		if rec.Attempts != before+1 {
+			t.Fatalf("Attempts = %d, want %d after a counted failure", rec.Attempts, before+1)
+		}
+	})
 	t.Run("neutralised makes no call", func(t *testing.T) {
 		client := &mockGitHubClient{}
 		eng := testEngine(t, client, &mockClaudeInvoker{})
