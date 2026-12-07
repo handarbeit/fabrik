@@ -240,6 +240,9 @@ type Engine struct {
 	replayWaitOverride                 func(ctx context.Context, d time.Duration) bool // test seam: stands in for the replayer's sleep (start grace, follow-up delay); set only by SetReplayWaitForTest.
 	replayBuilt                        func(*appwebhook.Replayer)                      // test seam: called with every replayer newDeliveryReplayer builds, so a test guard can await its goroutines (#2447); nil in production.
 	replayer                           *appwebhook.Replayer                            // App webhook receiver delivery replay (#2144, ADR 2144; direct and tailscale); nil unless Config.ReplayFailedDeliveries and App auth. Set in startDirectTransport / startTailscaleTransport before the transport can signal a reconnect.
+	ghTokenFreshen                     func(minRemaining time.Duration) (bool, error)  // test seam for R4 (#2660): stands in for ghAppAuth.EnsureFresh in workerGHToken.
+	appTokenFile                       string                                          // path of the installation-token file setUpAppGitCredential maintains (#2660); "" until it has been set up this run. workerGHToken rewrites it after a spawn-time refresh.
+	shimDisabledForTest                bool                                            // test seam (SC-006, #2660): skips installing the gh shim and its PATH entry.
 	ghAppAuth                          *githubauth.Reconciler                          // non-nil only when Config.GitHubApp* fields configure App-auth (#1713); nil in PAT mode (the default). Run() starts and, on shutdown, joins its refresh-loop goroutines when non-nil — see poll.go's Run().
 	appGitHTTPS                        *bool                                           // the HTTPS-vs-SSH git decision made once in New() under App auth (#1860, ADR 1860); feeds both the grant requirement and Run()'s credential injection. nil = not decided (engines built outside New()), which is NOT "SSH": appGitUsesHTTPS() falls back to one live read.
 	skillResolver                      *skillResolver                                  // resolves stage skill references against the loaded plugin dirs (ADR 2137); nil on NewWithDeps engines, where references pass through unchanged.
@@ -873,10 +876,10 @@ func New(cfg Config) (*Engine, error) {
 	// the same background refresh loop that keeps the engine's own API
 	// calls fresh. nil in PAT mode, leaving buildClaudeEnv's existing
 	// claudeGHToken path exactly as it was (R1/AC2).
-	if ghAppClient != nil {
-		claudeGHTokenOverrideFn = ghAppClient.Token
-	} else {
+	appModeOverride := ghAppClient != nil
+	if !appModeOverride {
 		claudeGHTokenOverrideFn = nil
+		claudeGHShimDir = ""
 	}
 	// Fabrik's own release always lives on github.com/handarbeit/fabrik, never
 	// on a customer's GHES instance, so self-upgrade needs a dedicated client
@@ -1016,6 +1019,12 @@ func New(cfg Config) (*Engine, error) {
 
 	eng.installTestFaults() // TEST-ONLY (#2427): inert unless FABRIK_TEST_FAULTS is set on a bed
 
+	if appModeOverride {
+		// R4 (#2660): the override refreshes a near-expiry token once before
+		// reading it; the gh shim (installed by Run()) covers the rest of the
+		// worker's life.
+		claudeGHTokenOverrideFn = eng.workerGHToken
+	}
 	return eng, nil
 }
 

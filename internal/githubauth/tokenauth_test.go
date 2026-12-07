@@ -538,3 +538,110 @@ func TestMintAuth_EnablesConditionalRequests(t *testing.T) {
 		}
 	}
 }
+
+// newEnsureFreshAuth mints one Auth against a fake server whose tokens live
+// for the given lifetime, returning it with the server's mint counter.
+func newEnsureFreshAuth(t *testing.T, life time.Duration, failMint *atomic.Bool) (*Auth, *fakeAppServer) {
+	t.Helper()
+	keyPath := writeTestPrivateKey(t, t.TempDir())
+	privateKey, err := loadPrivateKey(keyPath)
+	if err != nil {
+		t.Fatalf("loadPrivateKey: %v", err)
+	}
+	srv, fake := newFakeAppServer("fabrik-bot", []gh.AppInstallation{{ID: 111, Account: "handarbeit"}}, func() time.Time {
+		return time.Now().Add(life)
+	})
+	t.Cleanup(srv.Close)
+	if failMint != nil {
+		fake.failMint = func(int64) bool { return failMint.Load() }
+	}
+	a, err := mintAuth(42, 111, "fabrik-bot[bot]", privateKey, srv.URL)
+	if err != nil {
+		t.Fatalf("mintAuth: %v", err)
+	}
+	return a, fake
+}
+
+func TestAuth_EnsureFresh_BelowThresholdMintsOnce(t *testing.T) {
+	a, fake := newEnsureFreshAuth(t, 5*time.Minute, nil)
+	before := fake.mintCount.Load()
+	refreshed, err := a.ensureFresh(10 * time.Minute)
+	if err != nil || !refreshed {
+		t.Fatalf("ensureFresh = %v, %v; want true, nil", refreshed, err)
+	}
+	if got := fake.mintCount.Load() - before; got != 1 {
+		t.Errorf("mints = %d, want 1", got)
+	}
+}
+
+func TestAuth_EnsureFresh_AtOrAboveThresholdDoesNothing(t *testing.T) {
+	a, fake := newEnsureFreshAuth(t, time.Hour, nil)
+	before := fake.mintCount.Load()
+	refreshed, err := a.ensureFresh(10 * time.Minute)
+	if err != nil || refreshed {
+		t.Fatalf("ensureFresh = %v, %v; want false, nil", refreshed, err)
+	}
+	if got := fake.mintCount.Load() - before; got != 0 {
+		t.Errorf("mints = %d, want 0", got)
+	}
+}
+
+func TestAuth_EnsureFresh_ErrorPropagates(t *testing.T) {
+	var fail atomic.Bool
+	a, _ := newEnsureFreshAuth(t, 5*time.Minute, &fail)
+	fail.Store(true)
+	refreshed, err := a.ensureFresh(10 * time.Minute)
+	if err == nil || refreshed {
+		t.Fatalf("ensureFresh = %v, %v; want false, error", refreshed, err)
+	}
+}
+
+// Concurrent callers that all see a stale token mint exactly once: the server
+// hands out a fresh hour-long token, so the re-check under refreshMu sees it.
+func TestAuth_EnsureFresh_ConcurrentCallsMintOnce(t *testing.T) {
+	keyPath := writeTestPrivateKey(t, t.TempDir())
+	privateKey, err := loadPrivateKey(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var minted atomic.Bool
+	srv, fake := newFakeAppServer("fabrik-bot", []gh.AppInstallation{{ID: 111, Account: "handarbeit"}}, func() time.Time {
+		if minted.Swap(true) {
+			return time.Now().Add(time.Hour) // every mint after the first
+		}
+		return time.Now().Add(2 * time.Minute) // the initial, nearly-expired mint
+	})
+	defer srv.Close()
+	a, err := mintAuth(42, 111, "fabrik-bot[bot]", privateKey, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fake.mintCount.Load()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := a.ensureFresh(10 * time.Minute); err != nil {
+				t.Errorf("ensureFresh: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := fake.mintCount.Load() - before; got != 1 {
+		t.Errorf("mints = %d, want 1", got)
+	}
+}
+
+func TestReconciler_EnsureFresh_DelegatesToAuths(t *testing.T) {
+	a, fake := newEnsureFreshAuth(t, 5*time.Minute, nil)
+	r := &Reconciler{auths: []*Auth{a}}
+	before := fake.mintCount.Load()
+	refreshed, err := r.EnsureFresh(10 * time.Minute)
+	if err != nil || !refreshed {
+		t.Fatalf("EnsureFresh = %v, %v; want true, nil", refreshed, err)
+	}
+	if got := fake.mintCount.Load() - before; got != 1 {
+		t.Errorf("mints = %d, want 1", got)
+	}
+}

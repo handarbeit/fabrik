@@ -390,6 +390,28 @@ func (r *Reconciler) RunRefreshLoops(ctx context.Context, logf func(installation
 	return wg.Wait
 }
 
+// EnsureFresh mints a replacement installation token for every installation
+// this Reconciler holds whose current token has no more than minRemaining of
+// life left, reporting whether any mint happened. Concurrent calls (and the
+// background refresh loop) share one mint per Auth. The engine uses it to
+// give a newly spawned worker a token with a useful lifetime; the first error
+// is returned after every Auth has been tried. Additive: Pruefer is unaffected.
+func (r *Reconciler) EnsureFresh(minRemaining time.Duration) (bool, error) {
+	r.mu.Lock()
+	auths := append([]*Auth(nil), r.auths...)
+	r.mu.Unlock()
+	var firstErr error
+	minted := false
+	for _, a := range auths {
+		refreshed, err := a.ensureFresh(minRemaining)
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		minted = minted || refreshed
+	}
+	return minted, firstErr
+}
+
 // MintOwnerAuth mints a fresh installation token for owner without
 // registering it in the Reconciler — the "mint" half of a two-phase
 // mint-then-commit split a caller uses to add one or more owners to an
