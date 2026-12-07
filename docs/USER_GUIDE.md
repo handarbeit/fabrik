@@ -5442,8 +5442,8 @@ which parts of the engine spent it:
   `GET /repos/{o}/{r}/commits/{sha}/check-runs`, or the GraphQL operation name) and the ten busiest
   **scopes** (the poll phase or scan that made the request, such as `settleAwaitingCIScan` or
   `merge-train`). Requests no scope claimed are shown as `unattributed`; that includes the
-  requests of some per-poll settle and cleanup helpers, which are not yet attributed to a scope of
-  their own, so a large `unattributed` count points at them rather than at a missing figure.
+  requests of some per-poll settle and cleanup helpers and the per-item gating reads made while
+  dispatching work, which are not yet attributed to a scope of their own, so a large `unattributed` count points at them rather than at a missing figure.
 - **`polls`** reports how many polls ran in the same hour and how many were started by an early
   wake, with the wakes counted by reason, so you can divide requests by polls.
 - **One `[api-usage]` log line per hour** carries the same top operations and scopes, so the

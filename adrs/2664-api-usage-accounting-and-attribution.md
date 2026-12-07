@@ -42,7 +42,7 @@ retry, error path or worker environment.
    The poll phases stamp `poll:<phase>` through `pollStepCtx`, which also calls `setPollStep`.
 6. **Coverage is explicit and bounded.** Attributed: the requests `pollCycle` itself makes, under
    `poll:<phase>` (the layer 2 sweep, the board and status-field reads, label seeding), `settleAwaitingCIScan`,
-   the deep fetch and probe, dispatch, the merge train (`merge-train`), the overseer actions
+   the deep fetch and probe, the one project-board read `dispatchCandidates` makes itself (scope `dispatchCandidates`), the merge train (`merge-train`), the overseer actions
    (`overseer`), the reconcile, the webhook intake and the review-status and clean-stop scans.
    `TestAPIUsage_CoveredScansUseNoRawClient` fails if one of those files or functions regains a
    raw `e.client.`/`e.readClient.` call. Everything else (shared helpers and worker roots that
@@ -51,7 +51,7 @@ retry, error path or worker environment.
    `settle scans`, `post-dispatch settle scans`, `pr-facts` and `cleanup` phases
    (`runValidatePRTerminalAdvance`, `settleMergeTrainMemberCloses`, `settlePRFacts`,
    `cleanupClosedIssueLocks`, `cleanupClosedIssueTransientLabels`, and the other settle scans that
-   take only `board`) are not covered, so whatever they request is `unattributed`. Scoping them
+   take only `board`) are not covered, so whatever they request is `unattributed`. The same holds for dispatch: only the call `dispatchCandidates` makes directly is attributed. The per-item gating reads on the dispatch path and the worker roots it starts (live label, review, CI and merge-gate reads in `live_read.go`, `reviews.go`, `merge_gate.go`, `ci.go`, `spawn.go` and similar) call `e.client` in helpers that take no scope, so they are `unattributed`, and the raw-call scan pins only the body of `dispatchCandidates`. Scoping them
    is the first step of the rebalance follow-up if `unattributed` turns out to be large. Widening coverage means
    changing a call site to a scoped accessor; the report itself needs no change.
 7. **Polls and early wakes.** `wakeCh` carries no reason, so every Go sender now calls
