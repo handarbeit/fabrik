@@ -417,7 +417,7 @@ func (c *Client) fetchProjectBoardOnce(owner, repo string, projectNum int, owner
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("fetchProjectBoardOnce", query, vars, &result); err != nil {
 			return nil, false, "", 0, fmt.Errorf("fetching project board: %w", err)
 		}
 
@@ -731,7 +731,7 @@ func (c *Client) probeProjectBoardOnce(owner, repo string, projectNum int, owner
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("probeProjectBoardOnce", query, vars, &result); err != nil {
 			return nil, false, "", 0, fmt.Errorf("probing project board: %w", err)
 		}
 
@@ -1040,7 +1040,7 @@ func (c *Client) FetchItemDetails(item *ProjectItem) error {
 	}
 
 	var result fetchItemDetailsResult
-	if err := c.graphqlRequest(fetchItemDetailsQuery, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchItemDetails", fetchItemDetailsQuery, vars, &result); err != nil {
 		return fmt.Errorf("fetching details for item #%d: %w", item.Number, err)
 	}
 	item.DeepFetchLive = true
@@ -1364,7 +1364,7 @@ func (c *Client) fetchNodeComments(nodeID, startCursor string) ([]commentNodeDat
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("fetchNodeComments", query, vars, &result); err != nil {
 			return nil, fmt.Errorf("fetching comments for node %s: %w", nodeID, err)
 		}
 		if result.Data.Node == nil {
@@ -1442,7 +1442,7 @@ func (c *Client) fetchNodeLabels(nodeID, startCursor string) ([]string, error) {
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("fetchNodeLabels", query, vars, &result); err != nil {
 			return nil, fmt.Errorf("fetching labels for node %s: %w", nodeID, err)
 		}
 		if result.Data.Node == nil {
@@ -1511,7 +1511,7 @@ func (c *Client) fetchNodeBlockedBy(nodeID, startCursor string) ([]blockedByNode
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("fetchNodeBlockedBy", query, vars, &result); err != nil {
 			return nil, fmt.Errorf("fetching blockedBy for node %s: %w", nodeID, err)
 		}
 		if result.Data.Node == nil {
@@ -1560,7 +1560,7 @@ func (c *Client) FetchProjectUpdatedAt(projectID string) (time.Time, error) {
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchProjectUpdatedAt", query, vars, &result); err != nil {
 		return time.Time{}, fmt.Errorf("fetching project updatedAt for %s: %w", projectID, err)
 	}
 	if result.Data.Node == nil {
@@ -1606,7 +1606,7 @@ func (c *Client) FetchProjectItemStatus(itemID string) (string, error) {
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchProjectItemStatus", query, vars, &result); err != nil {
 		return "", fmt.Errorf("fetching status for item %s: %w", itemID, err)
 	}
 	if result.Data.Node == nil {
@@ -1674,7 +1674,7 @@ func (c *Client) FetchProjectItemStatusBatch(projectID string) (map[string]strin
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(query, vars, &result); err != nil {
+		if err := c.graphqlRequest("FetchProjectItemStatusBatch", query, vars, &result); err != nil {
 			return nil, false, "", 0, fmt.Errorf("fetching project item status batch: %w", err)
 		}
 		if result.Data.Node == nil {
@@ -1819,7 +1819,7 @@ func (c *Client) LookupIssueProjectItem(projectID, repo string, issueNumber int)
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("LookupIssueProjectItem", query, vars, &result); err != nil {
 		return "", "", fmt.Errorf("LookupIssueProjectItem for %s#%d: %w", repo, issueNumber, err)
 	}
 	if result.Data.Repository == nil || result.Data.Repository.Issue == nil {
@@ -1865,7 +1865,7 @@ func (c *Client) AddProjectV2ItemById(projectID, contentNodeID string) (string, 
 			} `json:"addProjectV2ItemById"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("AddProjectV2ItemById", query, vars, &result); err != nil {
 		return "", fmt.Errorf("adding item to project %s: %w", projectID, err)
 	}
 	return result.Data.AddProjectV2ItemById.Item.ID, nil
@@ -1896,7 +1896,7 @@ func (c *Client) AddBlockedByIssue(issueNodeID, blockerNodeID string) error {
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("AddBlockedByIssue", query, vars, &result); err != nil {
 		return fmt.Errorf("adding blocked-by edge %s -> %s: %w", issueNodeID, blockerNodeID, err)
 	}
 	return nil
@@ -1922,7 +1922,7 @@ func (c *Client) RemoveBlockedByIssue(issueNodeID, blockerNodeID string) error {
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(removeBlockedByMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("RemoveBlockedByIssue", removeBlockedByMutation, vars, &result); err != nil {
 		return fmt.Errorf("removing blocked-by edge %s -> %s: %w", issueNodeID, blockerNodeID, err)
 	}
 	return nil

@@ -288,7 +288,7 @@ func TestGraphqlRequest_RateLimited403HasNoHint(t *testing.T) {
 	c := NewClientWithBaseURL("token", srv.URL)
 	c.graphqlURL = srv.URL
 	var out struct{}
-	err := c.graphqlRequest("query{}", nil, &out)
+	err := c.graphqlRequest("test", "query{}", nil, &out)
 	assertRateLimited(t, err, time.Unix(1790000000, 0))
 	if !strings.Contains(err.Error(), "GitHub API returned 403: ") {
 		t.Errorf("engine-facing framing lost: %v", err)
@@ -302,7 +302,7 @@ func TestGraphqlRequest_RateLimited429(t *testing.T) {
 	c := NewClientWithBaseURL("token", srv.URL)
 	c.graphqlURL = srv.URL
 	var out struct{}
-	err := c.graphqlRequest("query{}", nil, &out)
+	err := c.graphqlRequest("test", "query{}", nil, &out)
 	if !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("err = %v, want ErrRateLimited", err)
 	}

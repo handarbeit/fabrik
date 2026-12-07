@@ -103,7 +103,7 @@ func (c *Client) fetchProjectFieldID(projectID, name, want string) (id, fieldNam
 			} `json:"node"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(fetchTextFieldQuery, vars, &result); err != nil {
+	if err := c.graphqlRequest("fetchProjectFieldID", fetchTextFieldQuery, vars, &result); err != nil {
 		if isFieldNotFoundError(err) {
 			return "", "", nil
 		}
@@ -164,7 +164,7 @@ func (c *Client) UpdateProjectItemTextField(projectID, itemID, fieldID, text str
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(updateProjectItemTextFieldMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("UpdateProjectItemTextField", updateProjectItemTextFieldMutation, vars, &result); err != nil {
 		return fmt.Errorf("updating text field %s for item %s on project %s: %w", fieldID, itemID, projectID, err)
 	}
 	return nil
@@ -194,7 +194,7 @@ func (c *Client) ClearProjectItemField(projectID, itemID, fieldID string) error 
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(clearProjectItemFieldMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("ClearProjectItemField", clearProjectItemFieldMutation, vars, &result); err != nil {
 		return fmt.Errorf("clearing field %s for item %s on project %s: %w", fieldID, itemID, projectID, err)
 	}
 	return nil

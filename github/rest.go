@@ -191,6 +191,7 @@ func (c *Client) doWithHeadersInner(method, url, accept string, extra http.Heade
 	c.reqTotal.Add(1)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.countREST(method, req.URL, 0, nil, nil)
 		return nil, nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
@@ -201,6 +202,9 @@ func (c *Client) doWithHeadersInner(method, url, accept string, extra http.Heade
 	c.updateRestStats(resp.Header)
 
 	respBody, err := io.ReadAll(resp.Body)
+	// Usage accounting (#2664): one count per request actually sent, after the
+	// body is in hand so a rate-limit 403 can be told from a plain one.
+	c.countREST(method, req.URL, resp.StatusCode, resp.Header, respBody)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading response: %w", err)
 	}

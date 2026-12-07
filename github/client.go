@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +31,19 @@ func logf(issueNumber int, tag, format string, args ...any) {
 }
 
 // Client is a GitHub GraphQL API client.
+//
+// A Client is a thin handle onto a shared clientCore plus an optional usage
+// scope (#2664). The engine derives scoped views with ScopedView so request
+// accounting can be attributed to the scan that made a call; every view shares
+// the core — token, rate-limit stats, conditional cache, observer and usage
+// recorder — and differs only in scope.
 type Client struct {
+	*clientCore
+	scope string
+}
+
+// clientCore is the state every view of a Client shares.
+type clientCore struct {
 	token      string
 	baseURL    string
 	graphqlURL string
@@ -78,6 +91,16 @@ type Client struct {
 	// stamps holds the GitHub-reported time of this client's completed engine
 	// writes (#1945). See writeStamps.
 	stamps writeStamps
+
+	// usage is the opt-in per-endpoint request recorder (#2664); nil means no
+	// counting. See EnableUsageAccounting.
+	usage atomic.Pointer[UsageRecorder]
+
+	// routes memoises REST route templates for usage accounting; basePath is
+	// the path prefix of baseURL (empty on github.com, "/api/v3" on GHES),
+	// stripped before templating.
+	routes   *routeMemo
+	basePath string
 }
 
 // RequestStats is a cumulative count of the HTTP requests a Client has issued.
@@ -139,14 +162,7 @@ func (c *Client) Token() string {
 }
 
 func NewClient(token string) *Client {
-	return &Client{
-		token:      token,
-		baseURL:    defaultBaseURL,
-		graphqlURL: defaultBaseURL + "/graphql",
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
-	}
+	return newClient(token, defaultBaseURL, defaultBaseURL+"/graphql")
 }
 
 // NewClientWithBaseURL creates a client with a custom base URL. An empty
@@ -166,14 +182,7 @@ func NewClientWithBaseURL(token, baseURL string) *Client {
 	if baseURL == "" {
 		baseURL = defaultBaseURL
 	}
-	return &Client{
-		token:      token,
-		baseURL:    baseURL,
-		graphqlURL: baseURL + "/graphql",
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-		},
-	}
+	return newClient(token, baseURL, baseURL+"/graphql")
 }
 
 // NewClientForHost creates a client targeting a GitHub Enterprise Server
@@ -187,14 +196,24 @@ func NewClientForHost(token, host string) *Client {
 	host = strings.TrimPrefix(host, "https://")
 	host = strings.TrimPrefix(host, "http://")
 	host = strings.TrimSuffix(host, "/")
-	return &Client{
+	return newClient(token, "https://"+host+"/api/v3", "https://"+host+"/api/graphql")
+}
+
+// newClient is the one place a Client is built.
+func newClient(token, baseURL, graphqlURL string) *Client {
+	core := &clientCore{
 		token:      token,
-		baseURL:    "https://" + host + "/api/v3",
-		graphqlURL: "https://" + host + "/api/graphql",
+		baseURL:    baseURL,
+		graphqlURL: graphqlURL,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
+		routes: newRouteMemo(),
 	}
+	if u, err := url.Parse(baseURL); err == nil {
+		core.basePath = strings.TrimRight(u.Path, "/")
+	}
+	return &Client{clientCore: core}
 }
 
 // parseRateLimitHeaders extracts GitHub rate limit headers from an HTTP response.
@@ -238,13 +257,16 @@ func (e *GraphQLError) Error() string {
 }
 
 // graphqlRequest performs a GraphQL query and unmarshals the response.
-func (c *Client) graphqlRequest(query string, variables map[string]interface{}, result interface{}) error {
-	err := c.graphqlRequestInner(query, variables, result)
+//
+// op is the calling operation's name, used only as the usage-accounting key
+// (#2664); it is never sent to GitHub, so the request body is unchanged.
+func (c *Client) graphqlRequest(op, query string, variables map[string]interface{}, result interface{}) error {
+	err := c.graphqlRequestInner(op, query, variables, result)
 	c.observe(err)
 	return err
 }
 
-func (c *Client) graphqlRequestInner(query string, variables map[string]interface{}, result interface{}) error {
+func (c *Client) graphqlRequestInner(op, query string, variables map[string]interface{}, result interface{}) error {
 	body := map[string]interface{}{
 		"query":     query,
 		"variables": variables,
@@ -268,11 +290,13 @@ func (c *Client) graphqlRequestInner(query string, variables map[string]interfac
 	c.reqTotal.Add(1)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.countGraphQL(op, 0, nil, nil)
 		return fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
+	c.countGraphQL(op, resp.StatusCode, resp.Header, respBody)
 	if err != nil {
 		return fmt.Errorf("reading response: %w", err)
 	}
