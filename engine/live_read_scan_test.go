@@ -20,7 +20,7 @@ import (
 // liveReadRawPattern matches a live-read client method on ANY receiver chain ending
 // in client or readClient (e.client, e.readClient, a local `client`, wm.client, ...):
 // matching only e.client/e.readClient left every other spelling outside the scan.
-const liveReadRawPattern = `(?:^|[^\w.])(?:\w+\.)*(?:client|readClient)\.(?:FetchLabels|FetchItemDetails|FetchPRReviews|FetchPRReviewRequests)\(|\.FetchPRMerged\(`
+const liveReadRawPattern = `(?:^|[^\w.])(?:\w+\.)*(?:client|readClient|scoped(?:Client|Reader)(?:Named)?\([^)]*\))\.(?:FetchLabels|FetchItemDetails|FetchPRReviews|FetchPRReviewRequests)\(|\.FetchPRMerged\(`
 
 func TestLiveReadsAreOnlyMadeThroughTheHelpers(t *testing.T) {
 	raw := regexp.MustCompile(liveReadRawPattern)

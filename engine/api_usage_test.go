@@ -88,7 +88,10 @@ func TestAPIUsage_ConcurrentScopesNeverCrossAttributed(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		wg.Add(2)
 		go func() { defer wg.Done(); _, _ = eng.scopedClientNamed("worker-a").FetchLabels("o", "r", 1) }()
-		go func() { defer wg.Done(); _, _ = eng.scopedClientNamed("worker-b").FetchCombinedStatus("o", "r", "main") }()
+		go func() {
+			defer wg.Done()
+			_, _ = eng.scopedClientNamed("worker-b").FetchCombinedStatus("o", "r", "main")
+		}()
 	}
 	_, _ = eng.client.FetchLabels("o", "r", 2) // an unscoped call stays visible
 	wg.Wait()
