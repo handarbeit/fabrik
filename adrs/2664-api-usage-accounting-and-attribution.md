@@ -40,12 +40,19 @@ retry, error path or worker environment.
    observer and recorder. `Engine.scopedClientNamed`/`scopedClient(ctx)` return a cached view (and
    the client unchanged for a fake). `boardcache.CacheImpl.Scoped` attributes cache-miss traffic.
    The poll phases stamp `poll:<phase>` through `pollStepCtx`, which also calls `setPollStep`.
-6. **Coverage is explicit and bounded.** Attributed: the poll phases, `settleAwaitingCIScan`,
+6. **Coverage is explicit and bounded.** Attributed: the requests `pollCycle` itself makes, under
+   `poll:<phase>` (the layer 2 sweep, the board and status-field reads, label seeding), `settleAwaitingCIScan`,
    the deep fetch and probe, dispatch, the merge train (`merge-train`), the overseer actions
    (`overseer`), the reconcile, the webhook intake and the review-status and clean-stop scans.
    `TestAPIUsage_CoveredScansUseNoRawClient` fails if one of those files or functions regains a
    raw `e.client.`/`e.readClient.` call. Everything else (shared helpers and worker roots that
-   take no ctx) lands in `unattributed`, which every report shows. Widening coverage means
+   take no ctx) lands in `unattributed`, which every report shows. A `poll:<phase>` scope reaches
+   only calls made with that ctx: the board-only settle helpers that `pollCycle` runs under the
+   `settle scans`, `post-dispatch settle scans`, `pr-facts` and `cleanup` phases
+   (`runValidatePRTerminalAdvance`, `settleMergeTrainMemberCloses`, `settlePRFacts`,
+   `cleanupClosedIssueLocks`, `cleanupClosedIssueTransientLabels`, and the other settle scans that
+   take only `board`) are not covered, so whatever they request is `unattributed`. Scoping them
+   is the first step of the rebalance follow-up if `unattributed` turns out to be large. Widening coverage means
    changing a call site to a scoped accessor; the report itself needs no change.
 7. **Polls and early wakes.** `wakeCh` carries no reason, so every Go sender now calls
    `requestWake(reason)`: `store-change/{webhook,engine,other}`, `webhook-reliability-lost`,
