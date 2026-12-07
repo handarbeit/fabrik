@@ -59,16 +59,3 @@ func TestTemplateRoute_BoundedKeys(t *testing.T) {
 		t.Fatalf("got %d distinct keys, want 5 (one per route shape): %v", len(keys), keys)
 	}
 }
-
-func TestRouteMemoIsBounded(t *testing.T) {
-	m := newRouteMemo()
-	for i := 0; i < routeMemoCap+500; i++ {
-		m.template("GET", fmt.Sprintf("/repos/o/r/issues/%d", i))
-	}
-	if len(m.m) > routeMemoCap {
-		t.Fatalf("memo grew to %d, cap %d", len(m.m), routeMemoCap)
-	}
-	if got := m.template("GET", "/repos/o/r/issues/1"); got != "GET /repos/{o}/{r}/issues/{n}" {
-		t.Fatalf("got %q", got)
-	}
-}

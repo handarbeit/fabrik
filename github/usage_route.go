@@ -2,7 +2,6 @@ package github
 
 import (
 	"strings"
-	"sync"
 )
 
 // REST route templating for usage accounting (#2664).
@@ -110,32 +109,4 @@ func templateRoute(method, path string) string {
 		prev = ph
 	}
 	return method + " /" + strings.Join(out, "/")
-}
-
-// routeMemo memoises templateRoute for the bounded set of route shapes, so the
-// request path pays one map lookup rather than a split and join.
-type routeMemo struct {
-	mu sync.RWMutex
-	m  map[string]string
-}
-
-const routeMemoCap = 1024
-
-func newRouteMemo() *routeMemo { return &routeMemo{m: make(map[string]string)} }
-
-func (r *routeMemo) template(method, path string) string {
-	key := method + " " + path
-	r.mu.RLock()
-	v, ok := r.m[key]
-	r.mu.RUnlock()
-	if ok {
-		return v
-	}
-	v = templateRoute(method, path)
-	r.mu.Lock()
-	if len(r.m) < routeMemoCap {
-		r.m[key] = v
-	}
-	r.mu.Unlock()
-	return v
 }

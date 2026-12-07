@@ -61,7 +61,7 @@ func (c *Client) countREST(method string, u *url.URL, status int, header http.He
 	if c.basePath != "" && strings.HasPrefix(path, c.basePath) {
 		path = path[len(c.basePath):]
 	}
-	op := c.routes.template(method, path)
+	op := templateRoute(method, path)
 	rec.Record(UsageREST, op, c.scope, classifyUsageOutcome(status, header, body), -1)
 }
 

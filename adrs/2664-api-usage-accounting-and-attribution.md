@@ -20,7 +20,7 @@ retry, error path or worker environment.
 2. **REST operations are route templates** (`GET /repos/{o}/{r}/commits/{sha}/check-runs`) built
    from a literal allowlist, with `{x}` for anything unrecognised, the query string and the GHES
    `/api/v3` prefix stripped, and the tail of `contents/`, `git/ref/heads/` and `branches/`
-   collapsed. Keys, scopes and the memo table are bounded, so no ID, SHA, branch, path or login
+   collapsed. Keys and scopes are bounded (the template is computed per request, with no memo), so no ID, SHA, branch, path or login
    becomes a key.
 3. **Outcomes** are `ok`, `not_modified` (304, not counted against the REST limit), `rate_limited`
    (the existing `classifyRateLimit` is the authority) and `error` (everything else, including a

@@ -96,10 +96,8 @@ type clientCore struct {
 	// counting. See EnableUsageAccounting.
 	usage atomic.Pointer[UsageRecorder]
 
-	// routes memoises REST route templates for usage accounting; basePath is
-	// the path prefix of baseURL (empty on github.com, "/api/v3" on GHES),
-	// stripped before templating.
-	routes   *routeMemo
+	// basePath is the path prefix of baseURL (empty on github.com, "/api/v3"
+	// on GHES), stripped before REST route templating for usage accounting.
 	basePath string
 }
 
@@ -208,7 +206,6 @@ func newClient(token, baseURL, graphqlURL string) *Client {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		routes: newRouteMemo(),
 	}
 	if u, err := url.Parse(baseURL); err == nil {
 		core.basePath = strings.TrimRight(u.Path, "/")

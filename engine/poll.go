@@ -3102,7 +3102,7 @@ func (e *Engine) refreshCacheForPoll(c *boardcache.CacheImpl) {
 		e.runProbeAndDeepFetch(c)
 	default:
 		// Virgin: probe bootstrap (~250 nodes vs ~2350 for full shallow fetch).
-		probeItems, projectID, refreshErr := e.scopedClientNamed("runProbeAndDeepFetch").ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
+		probeItems, projectID, refreshErr := e.scopedClientNamed("refreshCacheForPoll").ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
 		if refreshErr != nil {
 			e.logf(0, "cache", "initial board probe failed (using empty cache): %v\n", refreshErr)
 		} else if projectID != "" && len(probeItems) > 0 {
