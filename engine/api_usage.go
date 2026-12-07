@@ -331,7 +331,9 @@ func (e *Engine) apiUsageLogLine() string {
 		b.WriteString(joinTop(api.ops))
 		b.WriteString("] scopes[")
 		b.WriteString(joinTop(api.scopes))
-		b.WriteString("]; ")
+		b.WriteString("] unattributed ")
+		b.WriteString(itoa(api.unattributed))
+		b.WriteString("; ")
 	}
 	b.WriteString("polls ")
 	b.WriteString(itoa(h.polls))

@@ -166,8 +166,26 @@ func TestAPIUsage_UnattributedAlwaysShown(t *testing.T) {
 	if u.REST.Unattributed != 1 {
 		t.Fatalf("unattributed = %d", u.REST.Unattributed)
 	}
-	if !strings.Contains(eng.apiUsageLogLine(), "unattributed=1") {
+	if !strings.Contains(eng.apiUsageLogLine(), "unattributed 1;") {
 		t.Fatalf("log line hides the unattributed bucket: %s", eng.apiUsageLogLine())
+	}
+}
+
+// The unattributed figure is printed per API even when more than apiUsageTopN
+// named scopes outrank it, so the hourly line never drops the bucket.
+func TestAPIUsage_LogLineShowsUnattributedWhenOutranked(t *testing.T) {
+	eng := testEngine(t, &mockGitHubClient{}, &mockClaudeInvoker{})
+	rec := gh.NewUsageRecorder(eng.now)
+	eng.usage.recorder = rec
+	for i := 0; i < apiUsageTopN+3; i++ {
+		for j := 0; j < 5; j++ {
+			rec.Record(gh.UsageREST, "GET /x", "scope"+string(rune('a'+i)), gh.OutcomeOK, -1)
+		}
+	}
+	rec.Record(gh.UsageREST, "GET /x", gh.UnattributedScope, gh.OutcomeOK, -1)
+	line := eng.apiUsageLogLine()
+	if !strings.Contains(line, "unattributed 1;") {
+		t.Fatalf("outranked unattributed bucket missing from the line: %s", line)
 	}
 }
 

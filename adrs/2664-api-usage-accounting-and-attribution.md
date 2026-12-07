@@ -64,7 +64,8 @@ retry, error path or worker environment.
    (the read-path scan stays green). It lists, per API, totals by outcome, the unattributed
    count, GraphQL cost known/unknown, the top 10 operations and scopes, how long the counters
    have observed (so a restart is not read as a quiet hour) and a plain-text `covers` note. A
-   tracked goroutine logs one `[api-usage]` line per hour of uptime; the first is at +1h.
+   tracked goroutine logs one `[api-usage]` line per hour of uptime; the first is at +1h. The line prints each API's
+   `unattributed` count explicitly, so the bucket shows even when named scopes outrank it.
 9. **Not counted, and said so:** worker `gh`, GitHub App JWT calls (`github/app.go`),
    self-upgrade downloads and Pruefer. `covers` and the docs state it.
 

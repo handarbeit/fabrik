@@ -5446,8 +5446,9 @@ which parts of the engine spent it:
   dispatching work, which are not yet attributed to a scope of their own, so a large `unattributed` count points at them rather than at a missing figure.
 - **`polls`** reports how many polls ran in the same hour and how many were started by an early
   wake, with the wakes counted by reason, so you can divide requests by polls.
-- **One `[api-usage]` log line per hour** carries the same top operations and scopes, so the
-  figures survive in `fabrik.log`.
+- **One `[api-usage]` log line per hour** carries the same top operations and scopes, plus an explicit
+  `unattributed` request count for each API (so the bucket is never pushed out of the top list),
+  so the figures survive in `fabrik.log`.
 - `observed_seconds` says how long the counters have been running. It is short just after a
   restart; do not read that as a quiet hour. GraphQL point costs are shown only where GitHub
   reported them (`rateLimit { cost }`) and are otherwise counted as unknown.
