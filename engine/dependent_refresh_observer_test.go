@@ -44,7 +44,7 @@ func TestDependenciesInvalidated_WakesAndEntersCycleSet(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	var mu sync.Mutex
 	set := map[string]bool{}
-	store.Subscribe(newWakeChObserver(wakeCh))
+	store.Subscribe(newWakeChObserver(wakeCh, nil))
 	store.Subscribe(newMayNeedWorkObserver(&mu, &set))
 	seedDeepFetched(t, store, gh.ProjectItem{Number: 1, Repo: "owner/repo"})
 	drainWakeCh(wakeCh)

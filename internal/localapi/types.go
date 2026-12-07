@@ -465,6 +465,74 @@ type HealthResult struct {
 	// Channel is the channel push's readiness (#2484, ADR 2484); omitted when the
 	// daemon runs without a channel hub.
 	Channel *ChannelHealth `json:"channel,omitempty"`
+	// APIUsage is the last hour of GitHub requests the daemon's own client sent,
+	// by operation and by the engine scan that caused them (#2664, ADR 2664).
+	// Omitted when accounting is off.
+	APIUsage *APIUsageHealth `json:"api_usage,omitempty"`
+}
+
+// APIUsageHealth is the api_usage block of fabrik_health. It is read from
+// memory only and covers the daemon's own GitHub client: worker `gh` calls,
+// GitHub App JWT calls, self-upgrade downloads and Pruefer are not in it.
+type APIUsageHealth struct {
+	// WindowSeconds is the rolling window (3600). ObservedSeconds is how long the
+	// counters have been running, capped at the window: a short value means the
+	// daemon restarted recently, not that the hour was quiet.
+	WindowSeconds   int64 `json:"window_seconds"`
+	ObservedSeconds int64 `json:"observed_seconds"`
+	// Covers states, in words, what the counts include and exclude.
+	Covers string `json:"covers"`
+	// REST and GraphQL are the per-API breakdowns.
+	REST    APIUsageAPI `json:"rest"`
+	GraphQL APIUsageAPI `json:"graphql"`
+	// Polls reports the poll loop's activity in the same window, so requests per
+	// poll can be computed (requests / polls).
+	Polls APIUsagePolls `json:"polls"`
+}
+
+// APIUsageAPI is one API's totals and top rows.
+type APIUsageAPI struct {
+	Requests int64 `json:"requests"`
+	// ByOutcome counts requests by outcome: ok, not_modified (a 304, which does
+	// not count against the REST limit), rate_limited, error.
+	ByOutcome map[string]int64 `json:"by_outcome"`
+	// Unattributed is the request count with no engine scope; it is always shown.
+	Unattributed int64 `json:"unattributed"`
+	// Cost is present for GraphQL only.
+	Cost *APIUsageCost `json:"cost,omitempty"`
+	// TopOperations and TopScopes are the largest rows, descending.
+	TopOperations []APIUsageRow `json:"top_operations"`
+	TopScopes     []APIUsageRow `json:"top_scopes"`
+}
+
+// APIUsageCost is the GraphQL point cost, where known. Cost is never estimated:
+// a request whose query did not select rateLimit { cost } is counted in
+// UnknownRequests and adds nothing to Points.
+type APIUsageCost struct {
+	Points          int64 `json:"points"`
+	KnownRequests   int64 `json:"known_requests"`
+	UnknownRequests int64 `json:"unknown_requests"`
+}
+
+// APIUsageRow is one operation or scope with its requests split by outcome.
+type APIUsageRow struct {
+	Key       string           `json:"key"`
+	Requests  int64            `json:"requests"`
+	ByOutcome map[string]int64 `json:"by_outcome"`
+}
+
+// APIUsagePolls reports polls and early wakes over the window.
+type APIUsagePolls struct {
+	Polls int64 `json:"polls"`
+	// FromWake is the polls that were started by a wake rather than the ticker.
+	FromWake int64 `json:"from_wake"`
+	// WakesDropped is the wakes the rate-limit backoff gate discarded (ADR 1716).
+	WakesDropped int64 `json:"wakes_dropped"`
+	// WakesRequested counts wakes by reason. The wake channel coalesces, so the
+	// sum can exceed FromWake; WakePolls credits each reason that was pending
+	// when a wake started a poll.
+	WakesRequested map[string]int64 `json:"wakes_requested"`
+	WakePolls      map[string]int64 `json:"wake_polls"`
 }
 
 // ChannelHealth describes the channel push (#2484). Ready is false while a freshly

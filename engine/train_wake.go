@@ -156,10 +156,7 @@ func (e *Engine) wakeForOpenTrial(eventType string, payload []byte) {
 	if !ok || !e.matchesOpenTrial(t) {
 		return
 	}
-	select {
-	case e.wakeCh <- struct{}{}:
-	default:
-	}
+	e.requestWake(wakeReasonTrialCI)
 }
 
 func containsInt(xs []int, v int) bool {

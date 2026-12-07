@@ -177,7 +177,7 @@ func (e *Engine) settleAndMerge(ctx context.Context, owner, repo string, prNum i
 			break
 		}
 
-		pr, err := e.client.FetchPRDetails(owner, repo, prNum)
+		pr, err := e.scopedClientNamed("merge-train").FetchPRDetails(owner, repo, prNum)
 		switch {
 		case err != nil:
 			e.logfRepo(repoKey, "merge-train", "warn: FetchPRDetails failed for integration PR #%d: %v\n", prNum, err)
@@ -196,7 +196,7 @@ func (e *Engine) settleAndMerge(ctx context.Context, owner, repo string, prNum i
 			var checkRuns []gh.CheckRun
 			var checkRunsErr error
 			if pr.HeadSHA != "" {
-				checkRuns, checkRunsErr = e.client.FetchCheckRuns(owner, repo, pr.HeadSHA)
+				checkRuns, checkRunsErr = e.scopedClientNamed("merge-train").FetchCheckRuns(owner, repo, pr.HeadSHA)
 				if checkRunsErr == nil {
 					checkRuns = e.promoteFailFast(owner, repo, pr.HeadSHA, checkRuns) // #2614
 				}
@@ -243,7 +243,7 @@ func (e *Engine) settleAndMerge(ctx context.Context, owner, repo string, prNum i
 						e.logfRepo(repoKey, "merge-train", "warn: integration PR #%d has no readable head SHA — not merging unpinned\n", prNum)
 						break
 					}
-					mergeErr := e.client.MergePRAtHeadSHA(owner, repo, prNum, pin)
+					mergeErr := e.scopedClientNamed("merge-train").MergePRAtHeadSHA(owner, repo, prNum, pin)
 					if errors.Is(mergeErr, gh.ErrHeadMoved) {
 						e.logfRepo(repoKey, "merge-train", "integration PR #%d head moved from %s before the merge — not landing a commit that was not validated\n", prNum, shortSHA(pin))
 						return landingResult{outcome: outcomeHeadMoved, state: pr.MergeableState,
@@ -392,7 +392,7 @@ func (e *Engine) postLandingFailure(owner, repo string, prNum int, survivors []t
 		"Could not land integration PR #%d: %s (mergeable_state observed: `%s`).\n\n"+
 		"Batch members remain in the Queued column. %s\n\n%s",
 		prNum, res.reason, state, outcomeLine, marker)
-	if _, err := e.client.AddComment(owner, repo, survivors[0].item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, survivors[0].item.Number, msg); err != nil {
 		e.logfRepo(owner+"/"+repo, "merge-train", "warn: could not post merge-failure comment: %v\n", err)
 		return
 	}

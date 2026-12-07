@@ -2366,7 +2366,7 @@ func TestWorkerExitedWakesObserver(t *testing.T) {
 	store := itemstate.NewStore(nil)
 	wakeCh := make(chan struct{}, 4)
 
-	obs := newWakeChObserver(wakeCh)
+	obs := newWakeChObserver(wakeCh, nil)
 	store.Subscribe(obs)
 
 	// Store.Apply + observer notification are synchronous, and the wakeChObserver's
@@ -2480,7 +2480,7 @@ func TestWorkerExitedIdempotent(t *testing.T) {
 	})
 
 	wakeCh := make(chan struct{}, 4)
-	store.Subscribe(newWakeChObserver(wakeCh))
+	store.Subscribe(newWakeChObserver(wakeCh, nil))
 
 	// Store.Apply is synchronous and the wakeChObserver's channel send is non-blocking,
 	// so after Apply returns the wake channel deterministically either has a token or

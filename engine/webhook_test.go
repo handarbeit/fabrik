@@ -120,7 +120,7 @@ func newTestWebhookManager(t *testing.T) (*webhookManager, chan tui.Event) {
 	events := make(chan tui.Event, 16)
 	wakeCh := make(chan struct{}, 1)
 	store := itemstate.NewStore(nil)
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	t.Cleanup(unsub)
 	deltaFn := func(_ string, _ []byte) {
 		// Apply a LabelsChanged mutation so the wakeChObserver fires.

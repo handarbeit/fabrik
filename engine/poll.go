@@ -507,6 +507,19 @@ func (e *Engine) Run() error {
 			<-hwDone
 		}()
 	}
+	// Hourly [api-usage] line (#2664). Tracked: stopped and joined on return.
+	{
+		auCtx, auCancel := context.WithCancel(ctx)
+		auDone := make(chan struct{})
+		go func() {
+			defer close(auDone)
+			e.runAPIUsageReporter(auCtx)
+		}()
+		defer func() {
+			auCancel()
+			<-auDone
+		}()
+	}
 	if e.events != nil {
 		go e.runWorkerSlotsPublisher(ctx, workerSlotsSampleInterval) // #2115: display-only slot readout
 		go e.runWaitingPublisher(ctx, waitingSampleInterval)         // #2238: display-only waiting rows
@@ -681,6 +694,7 @@ func (e *Engine) Run() error {
 				// still fire on the next loop iteration rather than being
 				// silently discarded along with the dropped wake.
 				if e.wakeBlockedByRateLimitBackoff() {
+					e.noteWakeReceived(true)
 					e.logfThrottled("wake-dropped-rate-limit-backoff", 0, "poll",
 						"wake requested — dropped, rate-limit backoff active\n")
 					continue
@@ -689,6 +703,7 @@ func (e *Engine) Run() error {
 				case <-ticker.C:
 				default:
 				}
+				e.noteWakeReceived(false)
 				e.logf(0, "poll", "wake requested — polling immediately\n")
 				if err := doPollCycle(); err != nil {
 					e.logf(0, "warn", "poll error: %v\n", err)
@@ -951,7 +966,7 @@ func (e *Engine) RegisterObservers() (unregister func()) {
 	// reconcile-side mutations (Status/Labels/Comments/LinkedPR). Register once
 	// on the shared store — no cacheImpl registration needed or allowed.
 	if e.wakeCh != nil {
-		wakeObs := newWakeChObserver(e.wakeCh)
+		wakeObs := newWakeChObserver(e.wakeCh, e.noteWakeRequested)
 		unsubs = append(unsubs, e.store.Subscribe(wakeObs))
 	}
 
@@ -1166,12 +1181,7 @@ func (e *Engine) PollWithBackoff(ctx context.Context, configuredInterval time.Du
 		} else if !newRateLimitLow && e.backoffRateLimitLow {
 			if isRateLimitNearZero(e.backoffLastRemaining, graphqlStats.Limit) {
 				e.logf(0, "info", "GraphQL rate limit recovered (%d/%d remaining) — triggering immediate probe\n", graphqlStats.Remaining, graphqlStats.Limit)
-				if e.wakeCh != nil {
-					select {
-					case e.wakeCh <- struct{}{}:
-					default:
-					}
-				}
+				e.requestWake(wakeReasonGraphQLRecover)
 			} else {
 				e.logf(0, "poll", "GraphQL rate limit recovered (%.0f%% remaining)\n", ratio*100)
 			}
@@ -1346,6 +1356,7 @@ func (e *Engine) HasInFlightWorker() bool {
 // (production) and PollOnce (the sim seam) come through here.
 func (e *Engine) poll(ctx context.Context) (pollResult, error) {
 	start := e.now()
+	e.notePoll() // polls per hour, for requests per poll (#2664)
 	e.health.beginPoll(start, e.pollVerdictFor(e.health.snapshot(), start))
 	defer func() {
 		end := e.now()
@@ -1363,7 +1374,7 @@ func (e *Engine) poll(ctx context.Context) (pollResult, error) {
 }
 
 func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
-	e.setPollStep("polling: refreshing the board cache")
+	ctx = e.pollStepCtx(ctx, "polling: refreshing the board cache")
 	e.emitStructural(tui.PollStartedEvent{Owner: e.cfg.Owner, Repo: e.cfg.Repo, Project: e.cfg.ProjectNum})
 	if c := e.cache(); c != nil && c.IsBootstrapped() && !c.IsPaused() {
 		e.logf(0, "poll", "reading project board from cache: %s\n", projectRef(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum))
@@ -1371,20 +1382,20 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 		e.logf(0, "poll", "fetching project board from GitHub: %s\n", projectRef(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum))
 	}
 
-	e.setPollStep("layer 2 status sweep")
+	ctx = e.pollStepCtx(ctx, "layer 2 status sweep")
 	// Layer 2 gate: check project.updatedAt before the board read so the cache
 	// holds fresh Status values when poll() processes items this cycle.
 	// Only active when the in-memory cache is bootstrapped (cacheImpl != nil and
 	// ProjectID is known); skipped on the very first cycle when cache is unset.
 	if c := e.cache(); c != nil && c.ProjectID() != "" {
 		projectID := c.ProjectID()
-		updatedAt, gateErr := e.client.FetchProjectUpdatedAt(projectID)
+		updatedAt, gateErr := e.scopedClient(ctx).FetchProjectUpdatedAt(projectID)
 		if gateErr != nil {
 			e.logf(0, "cache", "layer2 gate: FetchProjectUpdatedAt failed: %v; running batch as fallback\n", gateErr)
 		}
 		if gateErr != nil || updatedAt.After(e.lastProjectUpdatedAt) {
 			sweepStart := time.Now()
-			updates, err := e.client.FetchProjectItemStatusBatch(projectID)
+			updates, err := e.scopedClient(ctx).FetchProjectItemStatusBatch(projectID)
 			if err != nil {
 				e.logf(0, "cache", "layer2 status sweep failed: %v\n", err)
 			} else {
@@ -1419,8 +1430,8 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 		e.refreshCacheForPoll(c)
 	}
 
-	e.setPollStep("fetching the project board")
-	board, err := e.readClient.FetchProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
+	ctx = e.pollStepCtx(ctx, "fetching the project board")
+	board, err := e.scopedReader(ctx).FetchProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
 	if err != nil {
 		pollStatusClear()
 		return pollResult{}, err
@@ -1440,7 +1451,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	e.fillBoardProjectID(board)
 	e.mu.Lock()
 	if e.statusField == nil && board.ProjectID != "" {
-		sf, err := e.readClient.FetchStatusField(board.ProjectID)
+		sf, err := e.scopedReader(ctx).FetchStatusField(board.ProjectID)
 		if err != nil {
 			e.logf(0, "warn", "could not fetch status field: %v\n", err)
 		} else {
@@ -1469,7 +1480,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// message-equality throttle for the very case it needs to cover (#1716
 	// review finding) — these are periodic status lines whose repetition,
 	// not content, is what needs collapsing.
-	restStats, graphqlStats := e.client.RateLimitStats()
+	restStats, graphqlStats := e.scopedClient(ctx).RateLimitStats()
 	if restStats.Limit > 0 {
 		resetStr := "unknown"
 		if !restStats.Reset.IsZero() {
@@ -1596,7 +1607,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 			}
 			e.checkAllowAutoMerge(owner, repo)
 			if e.resolveRepoAccess(owner, repo).CanPush {
-				if err := e.client.SeedLabels(owner, repo, sn, e.lockIdentity()); err != nil {
+				if err := e.scopedClient(ctx).SeedLabels(owner, repo, sn, e.lockIdentity()); err != nil {
 					e.logf(0, "warn", "label seeding for %s failed (non-fatal): %v\n", ownerRepo, err)
 				}
 			}
@@ -1636,10 +1647,10 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// fabrik/review commit status (#2471, ADR 2471): published (and its review wait
 	// recorded) before the catch-up loop and the CI settle scan, so the CI wait timers
 	// that attribute a review wait read this poll's state.
-	e.setPollStep("review status")
+	ctx = e.pollStepCtx(ctx, "review status")
 	e.settleReviewStatusScan(board)
 
-	e.setPollStep("selecting deep-fetch candidates")
+	ctx = e.pollStepCtx(ctx, "selecting deep-fetch candidates")
 	deepFetchCandidates, deepFetched, periodicOnly := e.selectDeepFetchCandidatesCounted(board, repoFilter, cycleSet, priorInQueue)
 
 	// Catch-up loop: operates only on deepFetchCandidates so the full label set is available.
@@ -1725,7 +1736,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// Open-item half only (ADR-1387) — sourced from deepFetchCandidates, which
 	// no longer admits closed items at Validate. The closed-item half is the
 	// board-sourced settleClosedValidateAdvance immediately below.
-	e.setPollStep("settle scans")
+	ctx = e.pollStepCtx(ctx, "settle scans")
 	e.runValidatePRTerminalAdvance(board, deepFetchCandidates, advancedItems)
 
 	// Closed-item Validate terminal advance settle scan (ADR-1387): the
@@ -1792,7 +1803,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// incorrectly pass shallow-label items (labels(first:5) only) to itemNeedsWork,
 	// which could miss stage-complete labels beyond position 5 and re-dispatch
 	// already-completed items on every poll after their updatedAt settles.
-	e.setPollStep("dispatch")
+	ctx = e.pollStepCtx(ctx, "dispatch")
 	dispatched, slotDeferredKeys := e.dispatchCandidates(ctx, board, deepFetchCandidates)
 	for _, k := range slotDeferredKeys {
 		slotDeferred[k] = true
@@ -1805,7 +1816,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 		// #2051: evaluate (and, after a restart, adopt) the persisted merge-train runs
 		// BEFORE Queued routing, so a restarted partition is claimed by its own record and
 		// never formed fresh over it.
-		e.setPollStep("merge train")
+		ctx = e.pollStepCtx(ctx, "merge train")
 		e.settleTrainRuns(ctx, board)
 		e.handleMergeTrainBatch(ctx, board)
 	}
@@ -1826,7 +1837,7 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// fabrik:awaiting-member-close. Runs unconditionally, independent of merge_train:
 	// on/off, so a marker written while merge_train was enabled keeps draining even if
 	// the setting is later turned off.
-	e.setPollStep("post-dispatch settle scans")
+	ctx = e.pollStepCtx(ctx, "post-dispatch settle scans")
 	e.settleMergeTrainMemberCloses(board)
 
 	// Runaway guard alert settle scan (ADR-1533): retries the outstanding
@@ -1900,13 +1911,13 @@ func (e *Engine) pollCycle(ctx context.Context) (pollResult, error) {
 	// verdict for the PR's head, so the cache-only local API never reports
 	// unknown for a PR the engine has already looked at. Poll goroutine only;
 	// bounded per poll; quiet (no wake flag).
-	e.setPollStep("pr-facts")
+	ctx = e.pollStepCtx(ctx, "pr-facts")
 	e.settlePRFacts(board)
 
 	// Remove stale fabrik:locked labels from closed issues. This handles the case
 	// where an issue was closed while a stage was in-flight, leaving the lock label
 	// behind. We do this every poll so it also catches locks from prior Fabrik runs.
-	e.setPollStep("cleanup")
+	ctx = e.pollStepCtx(ctx, "cleanup")
 	e.cleanupClosedIssueLocks(board)
 	// Sweep transient lifecycle labels from closed issues every poll cycle (#617).
 	e.cleanupClosedIssueTransientLabels(board)
@@ -2166,7 +2177,7 @@ func (e *Engine) dispatchCandidates(ctx context.Context, board *gh.ProjectBoard,
 		// the moment the forge answers even when nothing else in this poll made a
 		// live call (a board served from the cache). Its outcome reaches the
 		// tracker through the client's result observer.
-		_, _ = e.client.FetchProjectUpdatedAt(board.ProjectID)
+		_, _ = e.scopedClientNamed("dispatchCandidates").FetchProjectUpdatedAt(board.ProjectID)
 	}
 	if e.forgeHeld() {
 		held := make([]string, 0, len(deepFetchCandidates))
@@ -2638,7 +2649,7 @@ func (e *Engine) selectDeepFetchCandidatesCounted(board *gh.ProjectBoard, repoFi
 			e.logf(0, "poll", "deep-fetching details for #%d from GitHub\n", board.Items[i].Number)
 		}
 		// live-read-audited: board-cache-backed admission deep fetch: the cache writes a miss back itself and applyDeepFetched applies the rest
-		if err := e.readClient.FetchItemDetails(&board.Items[i]); err != nil {
+		if err := e.scopedReaderNamed("selectDeepFetchCandidates").FetchItemDetails(&board.Items[i]); err != nil {
 			e.logf(0, "warn", "could not fetch details for #%d: %v\n", board.Items[i].Number, err)
 			e.store.Apply(itemstate.DeepFetchFailed{
 				Repo:   itemOwnerRepoString(board.Items[i], e.defaultRepo()),
@@ -3091,7 +3102,7 @@ func (e *Engine) refreshCacheForPoll(c *boardcache.CacheImpl) {
 		e.runProbeAndDeepFetch(c)
 	default:
 		// Virgin: probe bootstrap (~250 nodes vs ~2350 for full shallow fetch).
-		probeItems, projectID, refreshErr := e.client.ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
+		probeItems, projectID, refreshErr := e.scopedClientNamed("runProbeAndDeepFetch").ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
 		if refreshErr != nil {
 			e.logf(0, "cache", "initial board probe failed (using empty cache): %v\n", refreshErr)
 		} else if projectID != "" && len(probeItems) > 0 {

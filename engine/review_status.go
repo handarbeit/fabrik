@@ -242,7 +242,7 @@ func (e *Engine) settleReviewStatus(item gh.ProjectItem, key string, declared []
 	pr := item.LinkedPRNumber
 
 	// live-read-audited: the status must follow the PR's head and state as GitHub has them now; a failed read writes nothing
-	details, err := e.client.FetchPRDetails(owner, repo, pr)
+	details, err := e.scopedClientNamed("settleReviewStatusScan").FetchPRDetails(owner, repo, pr)
 	if err != nil {
 		e.logf(item.Number, "review-status", "could not read PR #%d: %v\n", pr, err)
 		return
@@ -252,7 +252,7 @@ func (e *Engine) settleReviewStatus(item gh.ProjectItem, key string, declared []
 	}
 	head := details.HeadSHA
 	// live-read-audited: the verdict is derived from the uncollapsed history at the head just read; the Store is not a decision input here
-	history, err := e.readClient.FetchPRReviewHistory(owner, repo, pr)
+	history, err := e.scopedReaderNamed("settleReviewStatusScan").FetchPRReviewHistory(owner, repo, pr)
 	if err != nil {
 		e.logf(item.Number, "review-status", "could not read PR #%d review history: %v\n", pr, err)
 		return // never success on an unreadable history
@@ -285,7 +285,7 @@ func (e *Engine) settleReviewStatus(item gh.ProjectItem, key string, declared []
 		return
 	}
 
-	if err := e.client.CreateCommitStatus(owner, repo, head, res.State, gh.ReviewStatusContext, res.Description); err != nil {
+	if err := e.scopedClientNamed("settleReviewStatusScan").CreateCommitStatus(owner, repo, head, res.State, gh.ReviewStatusContext, res.Description); err != nil {
 		e.logf(item.Number, "review-status", "writing %s=%s on %s failed: %v\n", gh.ReviewStatusContext, res.State, standingSHA(head), err)
 		e.reportReviewStatusWriteFailure(item, owner, repo, err)
 		// The write is retried on a later poll, so the record is not advanced to the

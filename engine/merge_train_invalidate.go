@@ -337,7 +337,7 @@ func (e *Engine) rerouteInvalidatedMember(projectID, owner, repo string, item gh
 		"After %s landed, #%d no longer merges cleanly into the base branch (checked locally with `git merge-tree` against head `%s`), so it was taken out of the Queued column before a trial could be spent on it. "+
 		"This issue has moved back to %s with `fabrik:rebase-needed` and has **not** been paused; the ordinary rebase path will resolve the conflict, and once %s completes again it will re-queue.",
 		joinIssueRefs(causes), n, shortSHA(headSHA), targetName, targetName)
-	if _, err := e.client.AddComment(owner, repo, n, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, n, msg); err != nil {
 		e.logf(n, "merge-train", "warn: could not post post-landing reroute comment: %v\n", err)
 	}
 	return true

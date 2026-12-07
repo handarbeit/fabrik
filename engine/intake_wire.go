@@ -98,7 +98,7 @@ func (e *Engine) setUpIngestion(ctx context.Context, cacheImpl *boardcache.Cache
 			return
 		}
 		bootstrapped = true
-		probeItems, projectID, probeErr := e.client.ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
+		probeItems, projectID, probeErr := e.scopedClientNamed("webhook-intake").ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
 		if probeErr != nil {
 			e.logf(0, "cache", "startup probe failed — cache will be populated on first poll: %v\n", probeErr)
 		} else if projectID != "" && len(probeItems) > 0 {
@@ -182,7 +182,7 @@ func (e *Engine) startWebhookTransport(ctx context.Context, set *transportSet, s
 				e.logf(0, "webhook", "skipping malformed repo in cleanup: %q\n", r)
 				continue
 			}
-			if err := e.client.DeleteForwardingHooks(owner, repo); err != nil {
+			if err := e.scopedClientNamed("webhook-intake").DeleteForwardingHooks(owner, repo); err != nil {
 				e.logf(0, "webhook", "orphan hook cleanup failed for %s/%s: %v\n", owner, repo, err)
 				if firstErr == nil {
 					firstErr = err

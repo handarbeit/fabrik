@@ -76,12 +76,7 @@ func (e *Engine) healthWatchTick(prev map[string]bool) map[string]bool {
 		if len(lost) > 0 {
 			e.logf(0, "poll", "webhook ingestion no longer reliable for %v — restoring the full re-check cadence\n", lost)
 		}
-		if e.wakeCh != nil {
-			select {
-			case e.wakeCh <- struct{}{}:
-			default:
-			}
-		}
+		e.requestWake(wakeReasonHealthLost)
 	}
 	return next
 }

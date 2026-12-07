@@ -35,7 +35,7 @@ func (e *Engine) memberCIEvidence(owner, repo string, members []trainMember) (ho
 		// failfast-audited: only the presence of check runs is read, never their conclusions
 		// live-read-audited: positive CI evidence must be read at decision time from the
 		// member's own PR head, never from a cached or formation-time value (FR-006)
-		runs, err := e.client.FetchCheckRuns(owner, repo, m.headSHA)
+		runs, err := e.scopedClientNamed("merge-train").FetchCheckRuns(owner, repo, m.headSHA)
 		if err != nil {
 			if readErr == nil {
 				readErr, failedPR = err, m.prNum

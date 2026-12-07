@@ -162,7 +162,7 @@ func (a *overseerActor) confirmLiveStatus(t *overseerTarget) (string, error) {
 	if t.st.ItemID == "" {
 		return "", localapi.Refused(a.refusalState(&t.st), "%s has no known project item id, so its column cannot be confirmed", t.ref)
 	}
-	live, err := a.e.client.FetchProjectItemStatus(t.st.ItemID)
+	live, err := a.e.scopedClientNamed("overseer").FetchProjectItemStatus(t.st.ItemID)
 	if err != nil {
 		return "", localapi.Refused(a.refusalState(&t.st), "could not confirm %s's current column live (%v); refusing rather than acting on the cache", t.ref, err)
 	}
@@ -230,7 +230,7 @@ func (e *Engine) moveItemToStatus(projectID string, item gh.ProjectItem, field *
 	}
 	owner, repo := itemOwnerRepo(item, e.defaultRepo())
 	res := e.echo.ReserveIfSubscribedVia("projects_v2_item", "edited", item.ItemID, requester)
-	if err := e.client.UpdateProjectItemStatus(projectID, item.ItemID, field.FieldID, optionID); err != nil {
+	if err := e.scopedClientNamed("overseer").UpdateProjectItemStatus(projectID, item.ItemID, field.FieldID, optionID); err != nil {
 		res.Cancel()
 		return err
 	}
@@ -389,7 +389,7 @@ func (a *overseerActor) SetAutonomy(p localapi.SetAutonomyParams) (*localapi.Act
 	// revalidate do.
 	owner, repo := itemOwnerRepo(t.item, e.defaultRepo())
 	// live-read-audited: overseer guard reads live to refuse; applies nothing by design (ADR 1966-c)
-	liveLabels, err := e.client.FetchLabels(owner, repo, t.st.Number)
+	liveLabels, err := e.scopedClientNamed("overseer").FetchLabels(owner, repo, t.st.Number)
 	if err != nil {
 		return nil, localapi.Refused(a.refusalState(&t.st), "could not confirm %s's labels live (%v); refusing rather than set autonomy from a possibly stale cache", t.ref, err)
 	}
@@ -518,7 +518,7 @@ func (a *overseerActor) Revalidate(p localapi.RevalidateParams) (*localapi.Actio
 	// labels live and fail closed, for the same reason the column is.
 	owner, repo := itemOwnerRepo(t.item, e.defaultRepo())
 	// live-read-audited: overseer guard reads live to refuse; applies nothing by design (ADR 1966-c)
-	liveLabels, err := e.client.FetchLabels(owner, repo, t.st.Number)
+	liveLabels, err := e.scopedClientNamed("overseer").FetchLabels(owner, repo, t.st.Number)
 	if err != nil {
 		return nil, refuse("could not confirm %s's labels live (%v); refusing rather than risk lifting a pause the cache has not seen", t.ref, err)
 	}

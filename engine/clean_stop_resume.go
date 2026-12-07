@@ -186,7 +186,7 @@ func (e *Engine) evaluateCleanStopCandidate(cand *cleanStopCandidate) (done bool
 		return false
 	}
 	// live-read-audited: the verdict needs the whole comment thread, not the Store's first page; fail closed on error
-	comments, err := e.client.FetchIssueComments(owner, repo, item.Number)
+	comments, err := e.scopedClientNamed("resumeCleanStopPauses").FetchIssueComments(owner, repo, item.Number)
 	if err != nil {
 		e.logf(item.Number, "warn", "clean-stop resume: could not fetch comments: %v\n", err)
 		return false
@@ -198,13 +198,13 @@ func (e *Engine) evaluateCleanStopCandidate(cand *cleanStopCandidate) (done bool
 		name string
 	}{
 		// live-read-audited: label event times are the durable ordering evidence; a failed read is doubt
-		{&ev.PausedLabeledAt, e.client.FetchLabelAppliedAt, "fabrik:paused"},
+		{&ev.PausedLabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelAppliedAt, "fabrik:paused"},
 		// live-read-audited: as above
-		{&ev.PausedUnlabeledAt, e.client.FetchLabelRemovedAt, "fabrik:paused"},
+		{&ev.PausedUnlabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelRemovedAt, "fabrik:paused"},
 		// live-read-audited: as above
-		{&ev.AwaitingLabeledAt, e.client.FetchLabelAppliedAt, "fabrik:awaiting-input"},
+		{&ev.AwaitingLabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelAppliedAt, "fabrik:awaiting-input"},
 		// live-read-audited: as above
-		{&ev.AwaitingUnlabeledAt, e.client.FetchLabelRemovedAt, "fabrik:awaiting-input"},
+		{&ev.AwaitingUnlabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelRemovedAt, "fabrik:awaiting-input"},
 	}
 	for _, r := range reads {
 		at, err := r.fn(owner, repo, item.Number, r.name)
