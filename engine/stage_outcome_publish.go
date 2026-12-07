@@ -204,7 +204,7 @@ func (e *Engine) noteOutcomeFailure(item gh.ProjectItem, rec *stageOutcomeRecord
 
 // publishStageOutcome performs the publication steps rec has not yet completed, in the
 // order finalizeStageOutcome performs them: issue-body update, stage comment(s), push, draft
-// PR, mark ready, completion signal. It never calls EnsureWorktree (which can rewrite HEAD)
+// PR, mark ready, the stage's own in_progress label removal (#2663), completion signal. It never calls EnsureWorktree (which can rewrite HEAD)
 // and never invokes Claude.
 func (e *Engine) publishStageOutcome(ctx context.Context, board *gh.ProjectBoard, item gh.ProjectItem, stage *stages.Stage, rec *stageOutcomeRecord) (outcomeResult, error) {
 	owner, repo := itemOwnerRepo(item, e.defaultRepo())
@@ -268,10 +268,33 @@ func (e *Engine) publishStageOutcome(ctx context.Context, board *gh.ProjectBoard
 		}
 	}
 
+	if err := e.clearOutcomeInProgress(item, rec); err != nil {
+		return outcomeRetry, fmt.Errorf("removing the stage in_progress label: %w", err)
+	}
+
 	if err := e.handleStageComplete(ctx, board, item, stage); err != nil {
 		return outcomeRetry, err
 	}
 	return outcomePublished, nil
+}
+
+// clearOutcomeInProgress removes the record's own stage:<Stage>:in_progress label when the
+// refreshed item still carries it (#2663, ADR 2663). The inline path drops that label in
+// acquireLockAndVerify's release, before the record's other steps; when GitHub refuses writes
+// the removal only logs, and nothing replayed it. By the time settleStageOutcome reaches
+// publication no worker or fabrik:editing holds the item and stageOutcomePending blocks a
+// re-dispatch, so a label that remains is stale. The name is built from rec.Stage alone (never
+// from a scan of the item's labels), so another stage's in_progress is never touched; an
+// already-absent label (gh.ErrNotFound) is success inside removeLabelChecked.
+func (e *Engine) clearOutcomeInProgress(item gh.ProjectItem, rec *stageOutcomeRecord) error {
+	if e.outcomeInProgressClearOff.Load() {
+		return nil
+	}
+	label := fmt.Sprintf("stage:%s:in_progress", rec.Stage)
+	if !hasLabel(item.Labels, label) {
+		return nil
+	}
+	return e.removeLabelChecked(item, label)
 }
 
 // sameBody compares two issue bodies ignoring line-ending and surrounding-space differences

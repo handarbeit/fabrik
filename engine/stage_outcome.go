@@ -288,6 +288,13 @@ func (e *Engine) SetOutcomeFreshStartDiscardDisabledForTest(disabled bool) {
 	e.stageOutcomeFreshStartOff.Store(disabled)
 }
 
+// SetOutcomeInProgressClearDisabledForTest neutralises only the publication step that removes
+// the record's own stage:<Stage>:in_progress label (#2663, ADR 2663), so a test can show its
+// assertions bite. The record and every other publication step are unchanged.
+func (e *Engine) SetOutcomeInProgressClearDisabledForTest(disabled bool) {
+	e.outcomeInProgressClearOff.Store(disabled)
+}
+
 // EnableStageOutcomesForTest turns on outcome recording under dir and loads whatever is
 // there. Two engines pointed at the same dir model a daemon restart. Test-only; production
 // gets the store from New().

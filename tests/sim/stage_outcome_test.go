@@ -472,3 +472,120 @@ func TestStageOutcome_Sim_AwaitingCIWriteFailsPublishedWithoutRerun(t *testing.T
 		t.Fatalf("the stage ran %d times in total, want exactly 1", got)
 	}
 }
+
+// #2663 (ADR 2663): a stage that finishes while GitHub refuses the issue writes leaves its
+// stage:<Stage>:in_progress label behind (the inline release only logs the failed removal).
+// The recorded outcome's publication must remove it. The stage comment fails too, so the record
+// survives the inline path — a removal-only fault would let the inline path publish and drop it.
+
+func failInProgressRemoval(env *Env, err error) {
+	env.Sim.Faults().FailWhen("RemoveLabelFromIssue", func(a simgh.Args) bool {
+		return a.Label == "stage:Specify:in_progress"
+	}, simgh.Always, err)
+}
+
+func failStageComment(env *Env, err error) {
+	env.Sim.Faults().FailWhen("AddComment", func(a simgh.Args) bool { return true }, simgh.Always, err)
+}
+
+// R1 / FR-006 / SC-001: rate-limited removal and comment; once the limit clears the outcome is
+// published and the item has the completion label and no in_progress label of the stage.
+func TestStageOutcome_Sim_PublicationClearsInProgressLabel(t *testing.T) {
+	t.Parallel()
+	env := stageOutcomeEnv(t)
+	failInProgressRemoval(env, simgh.ErrRateLimit())
+	failStageComment(env, simgh.ErrRateLimit())
+	num := FileIssue(t, env, "rate limited finish (#2663)", "body", "Specify")
+
+	AdvanceUntil(t, env, func(env *Env) bool { return env.Claude.StageCallCount("Specify") >= 1 }, 40)
+	runOutcomePolls(t, env, 4)
+	labels := IssueLabels(t, env, num)
+	if !hasLabel(labels, "stage:Specify:in_progress") || hasLabel(labels, "stage:Specify:complete") {
+		t.Fatalf("setup: want a stale in_progress label and no completion label while writes are refused, got %v", labels)
+	}
+	if got := env.Engine.StageOutcomeRecordsForTest(); got != 1 {
+		t.Fatalf("setup: want exactly 1 live record, got %d", got)
+	}
+
+	env.Sim.Faults().ClearAll()
+	WaitForIssueLabel(t, env, num, "stage:Specify:complete", 40)
+	labels = IssueLabels(t, env, num)
+	if hasLabel(labels, "stage:Specify:in_progress") {
+		t.Fatalf("stage:Specify:in_progress is still on the item after publication: %v", labels)
+	}
+	if got := env.Claude.StageCallCount("Specify"); got != 1 {
+		t.Fatalf("the stage ran %d times, want exactly 1", got)
+	}
+}
+
+// FR-007 / SC-002: with the step neutralised the same scenario leaves the label behind.
+func TestStageOutcome_Sim_NeutralisedLeavesInProgressLabel(t *testing.T) {
+	t.Parallel()
+	env := stageOutcomeEnv(t)
+	env.Engine.SetOutcomeInProgressClearDisabledForTest(true)
+	failInProgressRemoval(env, simgh.ErrRateLimit())
+	failStageComment(env, simgh.ErrRateLimit())
+	num := FileIssue(t, env, "rate limited finish, neutralised (#2663)", "body", "Specify")
+
+	AdvanceUntil(t, env, func(env *Env) bool { return env.Claude.StageCallCount("Specify") >= 1 }, 40)
+	runOutcomePolls(t, env, 4)
+	env.Sim.Faults().ClearAll()
+	WaitForIssueLabel(t, env, num, "stage:Specify:complete", 40)
+	if !hasLabel(IssueLabels(t, env, num), "stage:Specify:in_progress") {
+		t.Fatal("the in_progress label was cleared with the step neutralised — the scenario does not exercise R1")
+	}
+}
+
+// R2 / FR-003: a removal that keeps failing for a non-outage reason keeps the record and holds
+// the completion label back; once it works the stage completes.
+func TestStageOutcome_Sim_FailingRemovalHoldsTheCompletionSignal(t *testing.T) {
+	t.Parallel()
+	env := stageOutcomeEnv(t)
+	failInProgressRemoval(env, simgh.ErrDeadlineExceeded())
+	failStageComment(env, simgh.ErrDeadlineExceeded())
+	num := FileIssue(t, env, "removal keeps failing (#2663)", "body", "Specify")
+
+	AdvanceUntil(t, env, func(env *Env) bool { return env.Claude.StageCallCount("Specify") >= 1 }, 40)
+	// Only the removal keeps failing from here on: the comment publishes, the signal must wait.
+	env.Sim.Faults().ClearAll()
+	failInProgressRemoval(env, simgh.ErrDeadlineExceeded())
+	runOutcomePolls(t, env, 6)
+	if hasLabel(IssueLabels(t, env, num), "stage:Specify:complete") {
+		t.Fatal("the completion label landed while the in_progress removal still fails")
+	}
+	if got := env.Engine.StageOutcomeRecordsForTest(); got != 1 {
+		t.Fatalf("%d live record(s) while the removal fails, want 1", got)
+	}
+
+	env.Sim.Faults().ClearAll()
+	WaitForIssueLabel(t, env, num, "stage:Specify:complete", 40)
+	if hasLabel(IssueLabels(t, env, num), "stage:Specify:in_progress") {
+		t.Fatal("in_progress label left behind after the removal recovered")
+	}
+	if got := stageComments(t, env, num); got != 1 {
+		t.Fatalf("%d stage comments, want exactly 1", got)
+	}
+}
+
+// R4 / FR-005: another stage's in_progress label is never touched by the publication.
+func TestStageOutcome_Sim_PublicationLeavesOtherStagesInProgressAlone(t *testing.T) {
+	t.Parallel()
+	env := stageOutcomeEnv(t)
+	failInProgressRemoval(env, simgh.ErrRateLimit())
+	failStageComment(env, simgh.ErrRateLimit())
+	num := FileIssue(t, env, "other stage label (#2663)", "body", "Specify")
+
+	AdvanceUntil(t, env, func(env *Env) bool { return env.Claude.StageCallCount("Specify") >= 1 }, 40)
+	if err := env.Sim.AddLabelToIssue(env.Owner, env.Repo, num, "stage:Implement:in_progress"); err != nil {
+		t.Fatalf("seeding the other stage's label: %v", err)
+	}
+	env.Sim.Faults().ClearAll()
+	WaitForIssueLabel(t, env, num, "stage:Specify:complete", 40)
+	labels := IssueLabels(t, env, num)
+	if hasLabel(labels, "stage:Specify:in_progress") {
+		t.Fatalf("own in_progress label left behind: %v", labels)
+	}
+	if !hasLabel(labels, "stage:Implement:in_progress") {
+		t.Fatalf("another stage's in_progress label was removed: %v", labels)
+	}
+}

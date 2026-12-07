@@ -405,3 +405,72 @@ func TestPersistOutcome_DoesNotResurrectADroppedRecord(t *testing.T) {
 		t.Fatal("an update of a live record must be stored")
 	}
 }
+
+// #2663 (ADR 2663): clearOutcomeInProgress removes only the record's own stage's in_progress
+// label, only when the refreshed item still carries it, and surfaces a failed removal.
+func TestClearOutcomeInProgress(t *testing.T) {
+	const own = "stage:Research:in_progress"
+	const other = "stage:Implement:in_progress"
+	removed := func(c *mockGitHubClient) []string {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		var out []string
+		for _, call := range c.removeLabelCalls {
+			out = append(out, call.labelName)
+		}
+		return out
+	}
+	newItem := func(labels ...string) gh.ProjectItem {
+		return gh.ProjectItem{Number: 7, Repo: "owner/repo", Status: "Research", Labels: labels}
+	}
+
+	t.Run("present is removed and other stages are left alone", func(t *testing.T) {
+		client := &mockGitHubClient{}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		if err := eng.clearOutcomeInProgress(newItem(own, other), testOutcomeRecord()); err != nil {
+			t.Fatalf("clearOutcomeInProgress = %v", err)
+		}
+		if got := removed(client); len(got) != 1 || got[0] != own {
+			t.Fatalf("removed %v, want exactly [%s]", got, own)
+		}
+	})
+	t.Run("absent makes no call", func(t *testing.T) {
+		client := &mockGitHubClient{}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		if err := eng.clearOutcomeInProgress(newItem(other), testOutcomeRecord()); err != nil {
+			t.Fatalf("clearOutcomeInProgress = %v", err)
+		}
+		if got := removed(client); len(got) != 0 {
+			t.Fatalf("removed %v, want no call", got)
+		}
+	})
+	t.Run("not found is success", func(t *testing.T) {
+		client := &mockGitHubClient{removeLabelFromIssueFn: func(string, string, int, string) error { return gh.ErrNotFound }}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		if err := eng.clearOutcomeInProgress(newItem(own), testOutcomeRecord()); err != nil {
+			t.Fatalf("clearOutcomeInProgress = %v, want nil for an already-absent label", err)
+		}
+	})
+	t.Run("failure is surfaced", func(t *testing.T) {
+		client := &mockGitHubClient{removeLabelFromIssueFn: func(string, string, int, string) error { return gh.ErrRateLimited }}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		err := eng.clearOutcomeInProgress(newItem(own), testOutcomeRecord())
+		if !errors.Is(err, gh.ErrRateLimited) {
+			t.Fatalf("clearOutcomeInProgress = %v, want the rate-limit error", err)
+		}
+		if countsAgainstBound(err) {
+			t.Fatal("a rate-limited removal must not count against the attempt bound")
+		}
+	})
+	t.Run("neutralised makes no call", func(t *testing.T) {
+		client := &mockGitHubClient{}
+		eng := testEngine(t, client, &mockClaudeInvoker{})
+		eng.SetOutcomeInProgressClearDisabledForTest(true)
+		if err := eng.clearOutcomeInProgress(newItem(own), testOutcomeRecord()); err != nil {
+			t.Fatalf("clearOutcomeInProgress = %v", err)
+		}
+		if got := removed(client); len(got) != 0 {
+			t.Fatalf("removed %v with the step neutralised", got)
+		}
+	})
+}
