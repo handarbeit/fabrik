@@ -5440,7 +5440,16 @@ it refuses). Per record, in order:
 4. otherwise `publishStageOutcome` (never calls `EnsureWorktree`): issue body (written only if the live body still
    equals the body it replaces — a human edit made during the outage is never overwritten), stage comment(s)
    (hidden `<!-- fabrik:outcome=<nonce>:pr|issue -->` marker; the thread is read first so a comment whose flag was
-   lost is not posted twice), push, draft PR/verification/linkage, mark-ready, then `handleStageComplete`.
+   lost is not posted twice), push, draft PR/verification/linkage, mark-ready, the record's own
+   `stage:<Stage>:in_progress` removal (#2663, ADR 2663), then `handleStageComplete`. The removal exists because the
+   inline path drops that label in the lock release, before the record's steps, and only logs a refused write, so a
+   stage that finished during an outage (e.g. REST rate limit) left the label on the item through every later stage
+   until a restart. It runs when the refreshed item still carries `stage:<rec.Stage>:in_progress` (the name is built
+   from the record's stage alone, so no other stage's label is touched), through `removeLabelChecked` (an absent label,
+   `gh.ErrNotFound`, is success; any other error is returned), and a failure keeps the record with the completion
+   signal unapplied, counted like every other publication failure (see *The bound*). It also runs for `completion`
+   records. Residual: if the inline path published everything and only the lock release's removal failed, no record
+   exists and the label stays until the startup sweep (§7.3 startup recovery).
 
 **The bound (R4).** A failed retry counts against `MaxRetries` (persisted `attempts`) unless it is a transport
 failure (`gh.IsTransportError`, or `isTransientError` for git/exec errors) or a GitHub rate limit (primary or
