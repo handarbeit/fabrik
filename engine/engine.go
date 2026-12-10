@@ -463,6 +463,7 @@ type Engine struct {
 	stageOutcomes                         *stageOutcomeStore
 	stageOutcomeRecordOff                 atomic.Bool
 	stageOutcomeFreshStartOff             atomic.Bool
+	outcomeInProgressClearOff             atomic.Bool                               // test seam: SetOutcomeInProgressClearDisabledForTest (#2663)
 	stageFirstRoutingOff                  atomic.Bool                               // test seam: SetStageFirstRoutingDisabledForTest (#2220)
 	sessionForcedResumeOff                atomic.Bool                               // test seam: SetSessionDecisionForcedResumeForTest (#2300) — the option-governed decision always resumes
 	continuationExemptionOff              atomic.Bool                               // test seam: SetContinuationExemptionDisabledForTest (#2300) — a continuation is governed by the option like a re-entry
