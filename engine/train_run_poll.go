@@ -291,7 +291,7 @@ func (e *Engine) adoptTrainRun(ctx context.Context, board *gh.ProjectBoard, rec 
 	// R2: the open trial PR is still open at the recorded head SHA. A merged one is left to
 	// reconstructTrainState's Route 1, which completes the landing idempotently (ADR-1871).
 	if rec.Trial != nil && e.trainValidateFn == nil {
-		pr, err := e.client.FetchPRDetails(rec.Owner, rec.Repo, rec.Trial.PRNum)
+		pr, err := e.scopedClientNamed("merge-train").FetchPRDetails(rec.Owner, rec.Repo, rec.Trial.PRNum)
 		if err != nil {
 			e.logfRepo(repoKey, "merge-train", "train run for %s: cannot read trial PR #%d: %v — adoption deferred to the next poll\n", rec.TrainKey, rec.Trial.PRNum, err)
 			return
@@ -484,7 +484,7 @@ func (e *Engine) discardTrainRunMode(rec *trainRunRecord, wm *WorktreeManager, w
 	e.logfRepo(repoKey, "merge-train", "not resuming the persisted train run for %s: %s — forming fresh\n", rec.TrainKey, why)
 	if t := rec.Trial; t != nil && mode != discardKeepTrial {
 		if mode == discardCloseTrial && t.PRNum != 0 {
-			if err := e.client.CloseIssue(rec.Owner, rec.Repo, t.PRNum); err != nil {
+			if err := e.scopedClientNamed("merge-train").CloseIssue(rec.Owner, rec.Repo, t.PRNum); err != nil {
 				e.logfRepo(repoKey, "merge-train", "warn: could not close discarded trial PR #%d: %v\n", t.PRNum, err)
 			}
 		}

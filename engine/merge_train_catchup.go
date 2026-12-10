@@ -158,13 +158,7 @@ func (e *Engine) recordCatchUpDeferralCooldown(item gh.ProjectItem) {
 	// the poll loop at the due (a dropped wake under rate-limit backoff falls back to
 	// the cooldown cap and the wide gap).
 	if e.wakeCh != nil {
-		wake := e.wakeCh
-		time.AfterFunc(d+time.Second, func() {
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
-		})
+		time.AfterFunc(d+time.Second, func() { e.requestWake(wakeReasonCatchUp) })
 	}
 }
 
@@ -284,7 +278,7 @@ func (e *Engine) resolveStuckCatchUp(state *mergeTrainWorkerState, p trialParams
 			"Fabrik will not keep waiting for ever, so #%d was moved back to %s and paused. Nothing was charged against it.\n\n"+
 			"To resume, clear what the worktree is holding (for example commit or remove the files `git status` lists, or finish or abort the rebase) and comment on this issue.",
 			catchUpStuckFragment, count, reason, m.item.Number, targetName)
-		if _, err := e.client.AddComment(p.owner, p.repo, m.item.Number, msg); err != nil {
+		if _, err := e.scopedClientNamed("merge-train").AddComment(p.owner, p.repo, m.item.Number, msg); err != nil {
 			e.logf(m.item.Number, "merge-train", "warn: could not post the catch-up stopped comment: %v\n", err)
 		}
 	}
@@ -408,7 +402,7 @@ func (e *Engine) catchUpBusyReason(p trialParams, m trainMember) string {
 		}
 	}
 	// live-read-audited: singleton catch-up ownership check on a batch member (ADR 2044)
-	labels, err := e.client.FetchLabels(p.owner, p.repo, m.item.Number)
+	labels, err := e.scopedClientNamed("merge-train").FetchLabels(p.owner, p.repo, m.item.Number)
 	if err != nil {
 		return fmt.Sprintf("could not read the member's labels: %v", err)
 	}
@@ -441,7 +435,7 @@ func (e *Engine) trySingletonCatchUp(ctx context.Context, state *mergeTrainWorke
 	if e.catchUpPolicyBackoff(p.repoKey()) {
 		return m, false
 	}
-	behind, err := e.client.FetchCommitsBehind(p.owner, p.repo, p.baseSHA, m.headSHA)
+	behind, err := e.scopedClientNamed("merge-train").FetchCommitsBehind(p.owner, p.repo, p.baseSHA, m.headSHA)
 	if err != nil {
 		e.logf(m.item.Number, "merge-train", "singleton catch-up: could not confirm #%d is behind the pinned base: %v — building trial\n", m.item.Number, err)
 		return m, false
@@ -741,7 +735,7 @@ func (e *Engine) waitMemberCI(ctx context.Context, state *mergeTrainWorkerState,
 			return memberCIEjected, nil
 		}
 
-		pr, err := e.client.FetchPRDetails(p.owner, p.repo, m.prNum)
+		pr, err := e.scopedClientNamed("merge-train").FetchPRDetails(p.owner, p.repo, m.prNum)
 		switch {
 		case err != nil || pr == nil:
 			e.logfRepo(logRepo, "merge-train", "warn: singleton catch-up: FetchPRDetails(#%d) failed: %v\n", m.prNum, err)
@@ -757,7 +751,7 @@ func (e *Engine) waitMemberCI(ctx context.Context, state *mergeTrainWorkerState,
 			e.logfRepo(logRepo, "merge-train", "singleton catch-up: PR #%d no longer merges cleanly onto the moved base — leaving #%d for the next poll\n", m.prNum, n)
 			return memberCIMoved, nil
 		default:
-			runs, rerr := e.client.FetchCheckRuns(p.owner, p.repo, m.headSHA)
+			runs, rerr := e.scopedClientNamed("merge-train").FetchCheckRuns(p.owner, p.repo, m.headSHA)
 			if rerr != nil {
 				e.logfRepo(logRepo, "merge-train", "warn: singleton catch-up: FetchCheckRuns(%s) failed: %v\n", m.headSHA, rerr)
 				break
@@ -879,7 +873,7 @@ func (e *Engine) ejectRedCatchUpSingleton(projectID string, p trialParams, m tra
 	}
 	sections = append(sections, reentryInstruction(targetName, "Fix the failing check(s) on this PR (the catch-up merge commit is already on its branch)"))
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — validation failed**\n\n%s", strings.Join(sections, "\n\n"))
-	if _, err := e.client.AddComment(p.owner, p.repo, m.item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(p.owner, p.repo, m.item.Number, msg); err != nil {
 		e.logf(m.item.Number, "merge-train", "warn: could not post the red catch-up comment: %v\n", err)
 	}
 	e.logf(m.item.Number, "merge-train", "#%d is red on its caught-up head %s — rerouted to %s and pausing\n", m.item.Number, m.headSHA, targetName)

@@ -50,7 +50,7 @@ func (c *Client) UpdateProjectItemDateField(projectID, itemID, fieldID, date str
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(updateProjectItemDateFieldMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("UpdateProjectItemDateField", updateProjectItemDateFieldMutation, vars, &result); err != nil {
 		return fmt.Errorf("updating date field %s for item %s on project %s: %w", fieldID, itemID, projectID, err)
 	}
 	return nil

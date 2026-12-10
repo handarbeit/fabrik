@@ -5426,6 +5426,35 @@ What each event feeds, so you can judge whether to subscribe a webhook you confi
 
 `issue_dependencies` (a "blocked by" / "blocking" link added or removed) is **not** in the default list: whether `gh webhook forward` accepts it has not been confirmed against a live forwarding session, so by default dependency changes stay poll-driven in PAT mode and reach Fabrik within one poll interval. You can opt in with `--webhook-events` (or `FABRIK_WEBHOOK_EVENTS`, or `webhook_events:`), listing the default events plus `issue_dependencies`; a supported event then makes the change take effect on the next wake. The event is only a trigger — see [Dependency changes](#dependency-changes-issue_dependencies) below.
 
+### Where the GitHub Request Budget Goes (`api_usage`)
+
+If your daemon runs out of GitHub's hourly request budget (a Team-plan installation gets a flat
+5,000 REST requests an hour) the remaining-budget log line tells you it is gone but not why.
+Fabrik now counts every request its own GitHub client sends and tells you which endpoints and
+which parts of the engine spent it:
+
+- **`fabrik_health`** (the MCP tool of `fabrik mcp`) has an `api_usage` block for the last hour,
+  read from memory with no GitHub call. Per API (`rest`, `graphql`) it gives the request total and
+  its split by outcome (`ok`, `not_modified` for 304s, which do not count against the REST limit,
+  `rate_limited`, `error`), the ten busiest **operations** (a REST route such as
+  `GET /repos/{o}/{r}/commits/{sha}/check-runs`, or the GraphQL operation name) and the ten busiest
+  **scopes** (the poll phase or scan that made the request, such as `settleAwaitingCIScan` or
+  `merge-train`). Requests no scope claimed are shown as `unattributed`; that includes the
+  requests of some per-poll settle and cleanup helpers and the per-item gating reads made while
+  dispatching work, which are not yet attributed to a scope of their own, so a large `unattributed` count points at them rather than at a missing figure.
+- **`polls`** reports how many polls ran in the same hour and how many were started by an early
+  wake, with the wakes counted by reason, so you can divide requests by polls.
+- **One `[api-usage]` log line per hour** carries the same top operations and scopes, plus an explicit
+  `unattributed` request count for each API (so the bucket is never pushed out of the top list),
+  so the figures survive in `fabrik.log`.
+- `observed_seconds` says how long the counters have been running. It is short just after a
+  restart; do not read that as a quiet hour. GraphQL point costs are shown only where GitHub
+  reported them (`rateLimit { cost }`) and are otherwise counted as unknown.
+
+It covers the daemon's own GitHub client only: worker `gh` calls, GitHub App JWT calls, self-upgrade
+downloads and Pruefer share the installation's budget but are not in these figures. Nothing about
+the requests themselves changes; this is measurement only.
+
 ### Health States and TUI Indicator
 
 The TUI footer shows a webhook health indicator when webhook mode is enabled:
@@ -11490,6 +11519,19 @@ The `cache-divergence` anomaly of §7.14 (ADR 2170) used to be observation only.
 - **Reporting** (R3). A failed read, a failed re-apply and a recurrence go to the Warnings panel as `label_divergence` (`warnings.Reconcile` over the unresolved `(item, label)` set; resolved when a repair succeeds or the read agrees) and the log. Nothing is paused.
 - **R4.** Whether the 0.0.90 divergences were lost writes or stale reads is unestablished (ADR 2551 records the reasoning and the confidence); the repair is correct either way because step 4 never writes when the live read agrees.
 - **Seams** (per Engine): `SetLabelRepairDisabledForTest` (R1), `SetLabelTrustGateDisabledForTest` (R2), `DrainLabelRepairForTest`. Sim twins `tests/sim/label_divergence_test.go` over `simgh.Sim.DropLabelWrite`; unit tests `engine/label_repair_test.go`.
+
+### 7.27 API Usage Accounting, Attribution and Wake Reasons (#2664, ADR 2664)
+
+Measurement only: no call, retry, error path or worker environment changes. It answers "where did the last hour of the daemon's GitHub requests go", which the remaining-budget log line cannot.
+
+- **Recorder** (`github/usage.go`). `UsageRecorder` counts every request the engine's `*gh.Client` sends, keyed by API (`rest`/`graphql`), operation, outcome and scope, over a rolling hour in 60 one-minute buckets (accurate to about a minute; the clock is injected, the engine passes `e.now`). The request path pays one mutex-guarded map increment. It is opt-in: `Client.EnableUsageAccounting` (called by `engine.New`) attaches it; `NewClient*` does not, so Pruefer counts nothing and `RequestStats` (ADR 1952) is untouched. A request is counted once per `Do`, so a client-level retry is counted per request sent.
+- **Operations.** REST: the method plus a route template from `github/usage_route.go` (literal allowlist, `{x}` for anything else, query string and the GHES `/api/v3` prefix stripped, the tail of `contents/`, `git/ref/heads/` and `branches/` collapsed, computed per request with no memo), so no owner, repo, number, SHA, branch, path or login is ever a key. GraphQL: the name passed to `graphqlRequest(op, …)`, the calling method's name; the request body is unchanged (all queries are anonymous).
+- **Outcomes.** `ok` (2xx), `not_modified` (304: a conditional hit that does not count against the REST limit), `rate_limited` (429, or a 403 with a rate-limit signal, decided by the existing `classifyRateLimit`), `error` (any other status, or no response). A GraphQL 200 with `errors[]` is `ok`. **GraphQL cost** is `data.rateLimit.cost` when the response carries it, else unknown and counted in `unknown_requests`; it is never estimated, and no query selects it today.
+- **Attribution.** Each count carries a scope. `Client.ScopedView(scope)` returns a view sharing the core (token, rate-limit state, conditional cache, observer, recorder) that stamps the scope; `Engine.scopedClientNamed`/`scopedClient(ctx)` return a cached view (and a fake client unchanged), `scopedReaderNamed`/`scopedReader(ctx)` do the same for the board-cache read path (`CacheImpl.Scoped`: only cache-miss traffic reaches the scoped fallback). `pollStepCtx` calls `setPollStep` and returns a ctx scoped `poll:<phase>`. Scope is carried per ctx/view, never in shared state, so concurrent workers are never cross-attributed. **Covered:** the requests `pollCycle` itself makes (stamped `poll:<phase>`), `settleAwaitingCIScan`, the deep fetch and probe (`selectDeepFetchCandidates`, `runProbeAndDeepFetch`), `dispatchCandidates` (only the request it makes directly; the per-item gating reads on the dispatch path and in the workers it starts call `e.client` in scope-less helpers and are `unattributed`), the merge train (`merge-train`), the overseer actions (`overseer`), `reconcile`, `webhook-intake`, `settleReviewStatusScan` and `resumeCleanStopPauses`; `TestAPIUsage_CoveredScansUseNoRawClient` fails if one regains a raw `e.client.`/`e.readClient.` call. Everything else is the `unattributed` scope, shown in every report: shared helpers and worker roots without a ctx, and the board-only settle helpers `pollCycle` runs under the `settle scans`, `post-dispatch settle scans`, `pr-facts` and `cleanup` phases (`runValidatePRTerminalAdvance`, `settleMergeTrainMemberCloses`, `settlePRFacts`, `cleanupClosedIssueLocks` and the like), which take no ctx so their phase scope cannot reach them.
+- **Polls and early wakes.** `notePoll` counts a poll at `poll()` entry. Every Go sender of the poll loop's wake channel calls `requestWake(reason)`: `store-change/webhook|engine|other` (the Store observer, from the change's origin), `webhook-reliability-lost`, `trial-ci-event`, `catch-up-deferral`, `graphql-recovery`; a wake the engine did not send (the TUI key) is `external`. The channel coalesces, so the report gives wakes requested per reason, polls started by a wake (`wake_polls` credits each reason pending at the receive) and wakes dropped by the ADR 1716 gate; the sum of requested can exceed polls from wake.
+- **Reporting.** `fabrik_health.api_usage` (`engine/api_usage_health.go`, built from memory by `apiUsageHealth`, omitted when accounting is off, never a GitHub call: `TestAPIUsage_HealthReadsMemoryOnly`, and the file does not match the read-path scan globs): `window_seconds`, `observed_seconds` (how long the counters have run, capped at the window, so a short value after a restart is not a quiet hour), a `covers` note, and per API the totals by outcome, `unattributed`, GraphQL `cost`, `top_operations` and `top_scopes` (10 each) with their outcome splits, plus `polls`. A tracked goroutine (`runAPIUsageReporter`, started and joined in `Run()`) logs one `[api-usage]` line per hour of uptime, first at +1h. Requests per poll is requests divided by `polls`.
+- **Not counted:** worker `gh`, GitHub App JWT calls (`github/app.go`), self-upgrade downloads and Pruefer; the report says so.
+- **Seams.** `Engine.usage.reportInterval` (tests). Tests `github/usage_test.go`, `github/usage_route_test.go`, `boardcache/scoped_test.go`, `engine/api_usage_test.go` (a real `*gh.Client` over `httptest`: the sim has no HTTP layer, see `tests/sim/simgh/FIDELITY.md`).
 
 ### 7.20 TUI Waiting Rows and Header Wait Count (#2238, ADR 2238)
 

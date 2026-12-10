@@ -252,7 +252,7 @@ func (c *Client) FetchPRReviewDecision(owner, repo string, prNumber int) (string
 			} `json:"repository"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchPRReviewDecision", query, vars, &result); err != nil {
 		return "", fmt.Errorf("fetching PR #%d review decision: %w", prNumber, err)
 	}
 	if result.Data.Repository.PullRequest == nil {
@@ -345,7 +345,7 @@ func (c *Client) FetchPRReviewThreads(owner, repo string, prNumber int) ([]PRRev
 			} `json:"repository"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchPRReviewThreads", query, vars, &result); err != nil {
 		return nil, false, fmt.Errorf("fetching PR #%d review threads: %w", prNumber, err)
 	}
 	pr := result.Data.Repository.PullRequest
@@ -1229,7 +1229,7 @@ func (c *Client) prNodeID(owner, repo string, prNumber int) (string, error) {
 			} `json:"repository"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(fetchQuery, fetchVars, &fetchResult); err != nil {
+	if err := c.graphqlRequest("prNodeID", fetchQuery, fetchVars, &fetchResult); err != nil {
 		return "", fmt.Errorf("fetching PR node ID: %w", err)
 	}
 	nodeID := fetchResult.Data.Repository.PullRequest.ID
@@ -1263,7 +1263,7 @@ func (c *Client) MarkPRReady(owner, repo string, prNumber int) error {
 		"prId": nodeID,
 	}
 	var mutResult struct{}
-	return c.graphqlRequest(mutation, mutVars, &mutResult)
+	return c.graphqlRequest("MarkPRReady", mutation, mutVars, &mutResult)
 }
 
 // FindPRForIssue finds the PR associated with an issue by looking for a PR
@@ -1411,7 +1411,7 @@ func (c *Client) EnablePullRequestAutoMerge(owner, repo string, prNumber int, st
 		"expectedHeadOid": expectedHeadOID,
 	}
 	var mutResult struct{}
-	if err := c.graphqlRequest(mutation, mutVars, &mutResult); err != nil {
+	if err := c.graphqlRequest("EnablePullRequestAutoMerge", mutation, mutVars, &mutResult); err != nil {
 		// Surface a recognizable sentinel when the repo setting is disabled.
 		if isAutoMergeNotEnabledError(err) {
 			return fmt.Errorf("%w: %v", ErrAutoMergeNotEnabled, err)
@@ -1481,7 +1481,7 @@ func (c *Client) DisablePullRequestAutoMerge(owner, repo string, prNumber int) e
 		"prId": nodeID,
 	}
 	var mutResult struct{}
-	if err := c.graphqlRequest(mutation, mutVars, &mutResult); err != nil {
+	if err := c.graphqlRequest("DisablePullRequestAutoMerge", mutation, mutVars, &mutResult); err != nil {
 		return fmt.Errorf("disabling auto-merge on PR #%d: %w", prNumber, err)
 	}
 	return nil
@@ -1519,7 +1519,7 @@ func (c *Client) EnqueuePullRequest(owner, repo string, prNumber int, expectedHe
 		"expectedHeadOid": expectedHeadOID,
 	}
 	var mutResult struct{}
-	if err := c.graphqlRequest(mutation, mutVars, &mutResult); err != nil {
+	if err := c.graphqlRequest("EnqueuePullRequest", mutation, mutVars, &mutResult); err != nil {
 		if c.headMovedAfterRefusal(owner, repo, prNumber, expectedHeadOID) {
 			return fmt.Errorf("enqueueing PR #%d: %w: %v", prNumber, ErrHeadMoved, err)
 		}
@@ -1553,7 +1553,7 @@ func (c *Client) DequeuePullRequest(owner, repo string, prNumber int) error {
 		"prId": nodeID,
 	}
 	var mutResult struct{}
-	if err := c.graphqlRequest(mutation, mutVars, &mutResult); err != nil {
+	if err := c.graphqlRequest("DequeuePullRequest", mutation, mutVars, &mutResult); err != nil {
 		return fmt.Errorf("dequeueing PR #%d: %w", prNumber, err)
 	}
 	return nil

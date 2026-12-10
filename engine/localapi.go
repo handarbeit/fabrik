@@ -1254,6 +1254,8 @@ func (b localAPIBackend) Health(localapi.HealthParams) (*localapi.HealthResult, 
 	if ce := b.e.channelEvents(); ce != nil {
 		res.Channel = &localapi.ChannelHealth{Ready: ce.ready.Load()}
 	}
+	// The last hour of the daemon's own GitHub requests, from memory (#2664).
+	res.APIUsage = b.e.apiUsageHealth()
 	return res, nil
 }
 

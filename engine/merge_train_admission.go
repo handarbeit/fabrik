@@ -56,7 +56,7 @@ func (e *Engine) admitTrainMembers(ctx context.Context, state *mergeTrainWorkerS
 			break
 		}
 
-		runs, err := e.client.FetchCheckRuns(owner, repo, m.headSHA)
+		runs, err := e.scopedClientNamed("merge-train").FetchCheckRuns(owner, repo, m.headSHA)
 		if err != nil {
 			e.logf(m.item.Number, "merge-train", "admitting #%d (fetch-error): could not read check runs for %s: %v\n", m.item.Number, m.headSHA, err)
 			admitted = append(admitted, m)
@@ -158,7 +158,7 @@ func (e *Engine) deferMember(projectID, owner, repo string, m trainMember, runs 
 		header, body = "deferred (own CI did not pass)", composeCINotPassedDeferralBody(n, m.prNum, m.headSHA, targetName, runs)
 	}
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — %s**\n\n%s", header, body)
-	if _, err := e.client.AddComment(owner, repo, n, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, n, msg); err != nil {
 		e.logf(n, "merge-train", "warn: could not post CI deferral comment: %v\n", err)
 	}
 	e.logf(n, "merge-train", "#%d deferred: rerouted to %s (not paused, no ejection counted)\n", n, targetName)

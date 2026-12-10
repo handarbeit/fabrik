@@ -51,10 +51,23 @@ const cycleSetFlags = wakeChFlags &^ itemstate.WorkerLifecycleChanged
 // decision being made), but they are still added to the cycleSet by
 // newMayNeedWorkObserver, so the item is evaluated once more on the next poll.
 // Webhook, worker and REST writes are untagged and wake.
-func newWakeChObserver(wakeCh chan struct{}) itemstate.Observer {
+//
+// onWake, when non-nil, is told the wake reason before each send (#2664): the
+// channel carries none, so the engine's wake accounting needs it from here.
+func newWakeChObserver(wakeCh chan struct{}, onWake func(reason string)) itemstate.Observer {
 	return itemstate.ObserverFunc(func(change itemstate.Change, _ itemstate.Snapshot) {
 		if change.Fields&wakeChFlags == 0 || change.Origin == itemstate.OriginProbe || change.Origin == itemstate.OriginLiveRead {
 			return
+		}
+		if onWake != nil {
+			switch change.Origin {
+			case itemstate.OriginWebhook:
+				onWake(wakeReasonStoreWebhook)
+			case itemstate.OriginEngine:
+				onWake(wakeReasonStoreEngine)
+			default:
+				onWake(wakeReasonStoreOther)
+			}
 		}
 		select {
 		case wakeCh <- struct{}{}:

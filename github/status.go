@@ -63,7 +63,7 @@ func (c *Client) UpdateProjectItemStatus(projectID, itemID, statusFieldID, statu
 			} `json:"updateProjectV2ItemFieldValue"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("UpdateProjectItemStatus", query, vars, &result); err != nil {
 		return fmt.Errorf("updating status for item %s on project %s: %w", itemID, projectID, err)
 	}
 	// The project item's own updatedAt is GitHub's stamp for this move (#1945).
@@ -91,7 +91,7 @@ func (c *Client) ArchiveProjectItem(projectID, itemID string) error {
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("ArchiveProjectItem", query, vars, &result); err != nil {
 		return fmt.Errorf("archiving item %s on project %s: %w", itemID, projectID, err)
 	}
 	return nil
@@ -140,7 +140,7 @@ func (c *Client) FetchStatusField(projectID string) (*StatusField, error) {
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchStatusField", query, vars, &result); err != nil {
 		return nil, fmt.Errorf("fetching status field for project %s: %w", projectID, err)
 	}
 

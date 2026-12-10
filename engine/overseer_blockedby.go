@@ -184,7 +184,7 @@ func (a *overseerActor) resolveBlocker(ref blockerRef) (resolvedBlocker, string)
 	if owner == "" || repo == "" {
 		return resolvedBlocker{}, fmt.Sprintf("%s is not a valid owner/repo reference", ref)
 	}
-	pi, err := a.e.client.FetchProjectItem(owner, repo, ref.number)
+	pi, err := a.e.scopedClientNamed("overseer").FetchProjectItem(owner, repo, ref.number)
 	switch {
 	case err != nil:
 		return resolvedBlocker{}, fmt.Sprintf("%s could not be resolved (%v)", ref, err)
@@ -329,9 +329,9 @@ func (a *overseerActor) SetBlockedBy(p localapi.SetBlockedByParams) (*localapi.A
 		}
 		var werr error
 		if pl.op == localapi.EdgeAdd {
-			werr = e.client.AddBlockedByIssue(t.st.ID, pl.blocker.nodeID)
+			werr = e.scopedClientNamed("overseer").AddBlockedByIssue(t.st.ID, pl.blocker.nodeID)
 		} else {
-			werr = e.client.RemoveBlockedByIssue(t.st.ID, pl.blocker.nodeID)
+			werr = e.scopedClientNamed("overseer").RemoveBlockedByIssue(t.st.ID, pl.blocker.nodeID)
 		}
 		if werr != nil {
 			// Stop at the first failure. The cache holds exactly what was written.

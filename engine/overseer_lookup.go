@@ -83,7 +83,7 @@ func (a *overseerActor) lookupBoardItem(repo string, number int) error {
 	// the seeded facts (ADR 2348, ADR 2350).
 	start := time.Now()
 	// live-read-audited: overseer live lookup of a not-yet-cached item (#2644).
-	item, err := e.client.FetchProjectItem(owner, name, number)
+	item, err := e.scopedClientNamed("overseer").FetchProjectItem(owner, name, number)
 	if err != nil {
 		return localapi.Refused(localapi.RefusalState{Issue: ref}, "%s: reading the issue failed: %v", ref, err)
 	}
@@ -94,7 +94,7 @@ func (a *overseerActor) lookupBoardItem(repo string, number int) error {
 		return localapi.Errorf(localapi.CodeNotFound, "%s is a pull request, not a managed issue", ref)
 	}
 	// live-read-audited: board membership and Status of a not-yet-cached item (#2644).
-	itemID, status, err := e.client.LookupIssueProjectItem(projectID, repo, number)
+	itemID, status, err := e.scopedClientNamed("overseer").LookupIssueProjectItem(projectID, repo, number)
 	if err != nil {
 		return localapi.Refused(localapi.RefusalState{Issue: ref}, "%s: reading its board membership failed: %v", ref, err)
 	}

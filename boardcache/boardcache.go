@@ -932,6 +932,12 @@ func (c *CacheImpl) Subscribe(o itemstate.Observer) func() {
 // FetchProjectBoard returns a *gh.ProjectBoard reconstructed from the Store.
 // Falls back to GitHub when the cache has not been bootstrapped or is paused.
 func (c *CacheImpl) FetchProjectBoard(owner, repo string, projectNum int, ownerType string) (*gh.ProjectBoard, error) {
+	return c.fetchProjectBoardVia(c.fallback, owner, repo, projectNum, ownerType)
+}
+
+// fetchProjectBoardVia is FetchProjectBoard with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchProjectBoardVia(fb ReadClient, owner, repo string, projectNum int, ownerType string) (*gh.ProjectBoard, error) {
 	// Check paused first; Store.All is called outside any c.mu hold.
 	c.mu.RLock()
 	paused := c.paused
@@ -943,7 +949,7 @@ func (c *CacheImpl) FetchProjectBoard(owner, repo string, projectNum int, ownerT
 		if len(snaps) == 0 {
 			c.logFn("[cache] miss: FetchProjectBoard not yet bootstrapped — fetching from GitHub\n")
 		}
-		board, err := c.fallback.FetchProjectBoard(owner, repo, projectNum, ownerType)
+		board, err := fb.FetchProjectBoard(owner, repo, projectNum, ownerType)
 		if err == nil && board != nil {
 			// Remember the ID the board carries (#2396): the first board of a
 			// start whose virgin probe failed arrives here, and the cache would
@@ -962,7 +968,7 @@ func (c *CacheImpl) FetchProjectBoard(owner, repo string, projectNum int, ownerT
 		// would carry ProjectID "" and every board write would fail (#2396). Read
 		// GitHub for this poll and remember the ID it returns.
 		c.logFn("[cache] miss: FetchProjectBoard has no project ID — fetching from GitHub\n")
-		board, err := c.fallback.FetchProjectBoard(owner, repo, projectNum, ownerType)
+		board, err := fb.FetchProjectBoard(owner, repo, projectNum, ownerType)
 		if err == nil && board != nil {
 			c.noteProjectID(board.ProjectID)
 		}
@@ -1021,7 +1027,7 @@ func (c *CacheImpl) FetchProjectBoard(owner, repo string, projectNum int, ownerT
 // Falls back to GitHub on cache miss or when the cache is stale, and populates
 // the cache with the result.
 func (c *CacheImpl) FetchItemDetails(item *gh.ProjectItem) error {
-	return c.fetchItemDetails(item, false)
+	return c.fetchItemDetails(c.fallback, item, false)
 }
 
 // FetchItemDetailsFromProbe is FetchItemDetails for the per-poll probe loop
@@ -1030,10 +1036,10 @@ func (c *CacheImpl) FetchItemDetails(item *gh.ProjectItem) error {
 // the poll that dispatches, so its own writes are already seen by that poll.
 // Deliberately not on the ReadClient interface; only the probe loop calls it.
 func (c *CacheImpl) FetchItemDetailsFromProbe(item *gh.ProjectItem) error {
-	return c.fetchItemDetails(item, true)
+	return c.fetchItemDetails(c.fallback, item, true)
 }
 
-func (c *CacheImpl) fetchItemDetails(item *gh.ProjectItem, fromProbe bool) error {
+func (c *CacheImpl) fetchItemDetails(fb ReadClient, item *gh.ProjectItem, fromProbe bool) error {
 	apply := func(m itemstate.Mutation) {
 		if fromProbe {
 			m = itemstate.FromProbe{Inner: m}
@@ -1045,7 +1051,7 @@ func (c *CacheImpl) fetchItemDetails(item *gh.ProjectItem, fromProbe bool) error
 	c.mu.RUnlock()
 
 	if paused {
-		return c.fallback.FetchItemDetails(item)
+		return fb.FetchItemDetails(item)
 	}
 
 	snap, err := c.store.Get(item.Repo, item.Number)
@@ -1065,7 +1071,7 @@ func (c *CacheImpl) fetchItemDetails(item *gh.ProjectItem, fromProbe bool) error
 	} else {
 		c.logFn("[cache] miss for #%d — fetching from GitHub\n", item.Number)
 	}
-	if err := c.fallback.FetchItemDetails(item); err != nil {
+	if err := fb.FetchItemDetails(item); err != nil {
 		return err
 	}
 
@@ -1103,12 +1109,18 @@ func (c *CacheImpl) fetchItemDetails(item *gh.ProjectItem, fromProbe bool) error
 // populates the Store via CheckRunCompleted mutations so subsequent calls are served
 // from cache.
 func (c *CacheImpl) FetchCheckRuns(owner, repo, sha string) ([]gh.CheckRun, error) {
+	return c.fetchCheckRunsVia(c.fallback, owner, repo, sha)
+}
+
+// fetchCheckRunsVia is FetchCheckRuns with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchCheckRunsVia(fb ReadClient, owner, repo, sha string) ([]gh.CheckRun, error) {
 	c.mu.RLock()
 	paused := c.paused
 	c.mu.RUnlock()
 
 	if paused {
-		return c.fallback.FetchCheckRuns(owner, repo, sha)
+		return fb.FetchCheckRuns(owner, repo, sha)
 	}
 
 	if runs := c.store.CheckRunsBySHA(sha); len(runs) > 0 {
@@ -1134,7 +1146,7 @@ func (c *CacheImpl) FetchCheckRuns(owner, repo, sha string) ([]gh.CheckRun, erro
 
 	c.logFn("[cache] miss: FetchCheckRuns sha=%s — fetching from GitHub\n", sha)
 	fullRepo := owner + "/" + repo
-	runs, err := c.fallback.FetchCheckRuns(owner, repo, sha)
+	runs, err := fb.FetchCheckRuns(owner, repo, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -1177,6 +1189,12 @@ func (c *CacheImpl) noteCheckRunsConfirmed(sha string) {
 // FetchLinkedPR returns cached PR details for an issue; falls back to GitHub
 // on miss or once the cached record exceeds linkedPRCacheTTL (#1303).
 func (c *CacheImpl) FetchLinkedPR(owner, repo string, issueNumber int) (*gh.PRDetails, error) {
+	return c.fetchLinkedPRVia(c.fallback, owner, repo, issueNumber)
+}
+
+// fetchLinkedPRVia is FetchLinkedPR with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchLinkedPRVia(fb ReadClient, owner, repo string, issueNumber int) (*gh.PRDetails, error) {
 	fullRepo := owner + "/" + repo
 	key := itemKey(fullRepo, issueNumber)
 
@@ -1186,7 +1204,7 @@ func (c *CacheImpl) FetchLinkedPR(owner, repo string, issueNumber int) (*gh.PRDe
 	c.mu.RUnlock()
 
 	if paused {
-		return c.fallback.FetchLinkedPR(owner, repo, issueNumber)
+		return fb.FetchLinkedPR(owner, repo, issueNumber)
 	}
 
 	// Get LinkedPR state from Store (Store has its own mutex; no c.mu held).
@@ -1233,7 +1251,7 @@ func (c *CacheImpl) FetchLinkedPR(owner, repo string, issueNumber int) (*gh.PRDe
 		c.logFn("[cache] miss: FetchLinkedPR #%d — fetching from GitHub\n", issueNumber)
 	}
 	reqStart := time.Now()
-	pr, err := c.fallback.FetchLinkedPR(owner, repo, issueNumber)
+	pr, err := fb.FetchLinkedPR(owner, repo, issueNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -1276,13 +1294,25 @@ func (c *CacheImpl) FetchLinkedPR(owner, repo string, issueNumber int) (*gh.PRDe
 
 // FetchPRMergeableFields always delegates to GitHub — mergeability changes without webhooks.
 func (c *CacheImpl) FetchPRMergeableFields(owner, repo string, prNumber int) (*bool, string, error) {
-	return c.fallback.FetchPRMergeableFields(owner, repo, prNumber)
+	return c.fetchPRMergeableFieldsVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRMergeableFieldsVia is FetchPRMergeableFields with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRMergeableFieldsVia(fb ReadClient, owner, repo string, prNumber int) (*bool, string, error) {
+	return fb.FetchPRMergeableFields(owner, repo, prNumber)
 }
 
 // FetchCombinedStatus always delegates to GitHub — classic commit statuses change
 // without webhooks, same reasoning as FetchPRMergeableFields above.
 func (c *CacheImpl) FetchCombinedStatus(owner, repo, ref string) ([]gh.CommitStatus, error) {
-	return c.fallback.FetchCombinedStatus(owner, repo, ref)
+	return c.fetchCombinedStatusVia(c.fallback, owner, repo, ref)
+}
+
+// fetchCombinedStatusVia is FetchCombinedStatus with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchCombinedStatusVia(fb ReadClient, owner, repo, ref string) ([]gh.CommitStatus, error) {
+	return fb.FetchCombinedStatus(owner, repo, ref)
 }
 
 // FetchCheckSuites always delegates to GitHub and is never cached (#1822): the
@@ -1292,27 +1322,57 @@ func (c *CacheImpl) FetchCombinedStatus(owner, repo, ref string) ([]gh.CommitSta
 // run yet — is outstanding, so a stale answer would reopen the very race it
 // exists to close.
 func (c *CacheImpl) FetchCheckSuites(owner, repo, sha string) ([]gh.CheckSuite, error) {
-	return c.fallback.FetchCheckSuites(owner, repo, sha)
+	return c.fetchCheckSuitesVia(c.fallback, owner, repo, sha)
+}
+
+// fetchCheckSuitesVia is FetchCheckSuites with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchCheckSuitesVia(fb ReadClient, owner, repo, sha string) ([]gh.CheckSuite, error) {
+	return fb.FetchCheckSuites(owner, repo, sha)
 }
 
 // FetchPRMergeable always delegates to GitHub — mergeability changes without webhooks.
 func (c *CacheImpl) FetchPRMergeable(owner, repo string, prNumber int) (*bool, error) {
-	return c.fallback.FetchPRMergeable(owner, repo, prNumber)
+	return c.fetchPRMergeableVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRMergeableVia is FetchPRMergeable with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRMergeableVia(fb ReadClient, owner, repo string, prNumber int) (*bool, error) {
+	return fb.FetchPRMergeable(owner, repo, prNumber)
 }
 
 // FetchPRMerged always delegates to GitHub — the authoritative merged flag must be
 // fresh (the cache/list-endpoint copy lags right after a merge).
 func (c *CacheImpl) FetchPRMerged(owner, repo string, prNumber int) (bool, error) {
-	return c.fallback.FetchPRMerged(owner, repo, prNumber)
+	return c.fetchPRMergedVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRMergedVia is FetchPRMerged with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRMergedVia(fb ReadClient, owner, repo string, prNumber int) (bool, error) {
+	return fb.FetchPRMerged(owner, repo, prNumber)
 }
 
 // FetchPRMergeableState always delegates to GitHub — mergeability changes without webhooks.
 func (c *CacheImpl) FetchPRMergeableState(owner, repo string, prNumber int) (string, error) {
-	return c.fallback.FetchPRMergeableState(owner, repo, prNumber)
+	return c.fetchPRMergeableStateVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRMergeableStateVia is FetchPRMergeableState with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRMergeableStateVia(fb ReadClient, owner, repo string, prNumber int) (string, error) {
+	return fb.FetchPRMergeableState(owner, repo, prNumber)
 }
 
 // FetchLabels returns the cached label list for an issue; falls back to GitHub on miss.
 func (c *CacheImpl) FetchLabels(owner, repo string, issueNumber int) ([]string, error) {
+	return c.fetchLabelsVia(c.fallback, owner, repo, issueNumber)
+}
+
+// fetchLabelsVia is FetchLabels with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchLabelsVia(fb ReadClient, owner, repo string, issueNumber int) ([]string, error) {
 	fullRepo := owner + "/" + repo
 
 	c.mu.RLock()
@@ -1320,7 +1380,7 @@ func (c *CacheImpl) FetchLabels(owner, repo string, issueNumber int) ([]string, 
 	c.mu.RUnlock()
 
 	if paused {
-		return c.fallback.FetchLabels(owner, repo, issueNumber)
+		return fb.FetchLabels(owner, repo, issueNumber)
 	}
 
 	snap, err := c.store.Get(fullRepo, issueNumber)
@@ -1329,52 +1389,100 @@ func (c *CacheImpl) FetchLabels(owner, repo string, issueNumber int) ([]string, 
 	}
 
 	c.logFn("[cache] miss: FetchLabels #%d — fetching from GitHub\n", issueNumber)
-	return c.fallback.FetchLabels(owner, repo, issueNumber)
+	return fb.FetchLabels(owner, repo, issueNumber)
 }
 
 // FetchStatusField always delegates to GitHub — project metadata, not board-item state.
 func (c *CacheImpl) FetchStatusField(projectID string) (*gh.StatusField, error) {
-	return c.fallback.FetchStatusField(projectID)
+	return c.fetchStatusFieldVia(c.fallback, projectID)
+}
+
+// fetchStatusFieldVia is FetchStatusField with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchStatusFieldVia(fb ReadClient, projectID string) (*gh.StatusField, error) {
+	return fb.FetchStatusField(projectID)
 }
 
 // FetchPRClosingIssues always delegates to GitHub — used by the auto-heal path in delta handlers.
 func (c *CacheImpl) FetchPRClosingIssues(owner, repo string, prNumber int) ([]int, error) {
-	return c.fallback.FetchPRClosingIssues(owner, repo, prNumber)
+	return c.fetchPRClosingIssuesVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRClosingIssuesVia is FetchPRClosingIssues with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRClosingIssuesVia(fb ReadClient, owner, repo string, prNumber int) ([]int, error) {
+	return fb.FetchPRClosingIssues(owner, repo, prNumber)
 }
 
 // FetchPRReviews always delegates to GitHub, no caching — review state is highly
 // time-sensitive and is only consulted while a base:<branch> item's review gate is
 // actively open.
 func (c *CacheImpl) FetchPRReviews(owner, repo string, prNumber int) ([]gh.PRReview, error) {
-	return c.fallback.FetchPRReviews(owner, repo, prNumber)
+	return c.fetchPRReviewsVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRReviewsVia is FetchPRReviews with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRReviewsVia(fb ReadClient, owner, repo string, prNumber int) ([]gh.PRReview, error) {
+	return fb.FetchPRReviews(owner, repo, prNumber)
 }
 
 // FetchPRReviewHistory always delegates to GitHub, no caching — same rationale as
 // FetchPRReviews (#2465).
 func (c *CacheImpl) FetchPRReviewHistory(owner, repo string, prNumber int) ([]gh.PRReview, error) {
-	return c.fallback.FetchPRReviewHistory(owner, repo, prNumber)
+	return c.fetchPRReviewHistoryVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRReviewHistoryVia is FetchPRReviewHistory with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRReviewHistoryVia(fb ReadClient, owner, repo string, prNumber int) ([]gh.PRReview, error) {
+	return fb.FetchPRReviewHistory(owner, repo, prNumber)
 }
 
 // FetchPRReviewRequests always delegates to GitHub, no caching — same rationale as
 // FetchPRReviews.
 func (c *CacheImpl) FetchPRReviewRequests(owner, repo string, prNumber int) ([]gh.ReviewRequest, error) {
-	return c.fallback.FetchPRReviewRequests(owner, repo, prNumber)
+	return c.fetchPRReviewRequestsVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRReviewRequestsVia is FetchPRReviewRequests with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRReviewRequestsVia(fb ReadClient, owner, repo string, prNumber int) ([]gh.ReviewRequest, error) {
+	return fb.FetchPRReviewRequests(owner, repo, prNumber)
 }
 
 // FetchPRReviewDecision always delegates to GitHub, no caching — same rationale as
 // FetchPRReviews.
 func (c *CacheImpl) FetchPRReviewDecision(owner, repo string, prNumber int) (string, error) {
-	return c.fallback.FetchPRReviewDecision(owner, repo, prNumber)
+	return c.fetchPRReviewDecisionVia(c.fallback, owner, repo, prNumber)
+}
+
+// fetchPRReviewDecisionVia is FetchPRReviewDecision with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRReviewDecisionVia(fb ReadClient, owner, repo string, prNumber int) (string, error) {
+	return fb.FetchPRReviewDecision(owner, repo, prNumber)
 }
 
 // FetchPRsForSHA always delegates to GitHub — used by the auto-heal path in applyCheckRunCompleted.
 func (c *CacheImpl) FetchPRsForSHA(owner, repo, sha string) ([]int, error) {
-	return c.fallback.FetchPRsForSHA(owner, repo, sha)
+	return c.fetchPRsForSHAVia(c.fallback, owner, repo, sha)
+}
+
+// fetchPRsForSHAVia is FetchPRsForSHA with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchPRsForSHAVia(fb ReadClient, owner, repo, sha string) ([]int, error) {
+	return fb.FetchPRsForSHA(owner, repo, sha)
 }
 
 // FetchProjectItem always delegates to GitHub — used by ensureIssueInStore for the fallback fetch path.
 func (c *CacheImpl) FetchProjectItem(owner, repo string, issueNumber int) (*gh.ProjectItem, error) {
-	return c.fallback.FetchProjectItem(owner, repo, issueNumber)
+	return c.fetchProjectItemVia(c.fallback, owner, repo, issueNumber)
+}
+
+// fetchProjectItemVia is FetchProjectItem with the network fallback made explicit, so a scoped view
+// can attribute cache-miss traffic to its scan (#2664).
+func (c *CacheImpl) fetchProjectItemVia(fb ReadClient, owner, repo string, issueNumber int) (*gh.ProjectItem, error) {
+	return fb.FetchProjectItem(owner, repo, issueNumber)
 }
 
 // RateLimitStats always delegates to GitHub.

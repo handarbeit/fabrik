@@ -314,7 +314,7 @@ func (e *Engine) liveBaseSHA(p trialParams) (string, error) {
 // snapshot-equality check passes trivially because the member is built from the same fetch).
 // Fail-closed: any error or ambiguity is "not confirmed".
 func (e *Engine) memberFixedAgainstLiveBase(p trialParams, m trainMember) (bool, string) {
-	pr, err := e.client.FetchPRDetails(p.owner, p.repo, m.prNum)
+	pr, err := e.scopedClientNamed("merge-train").FetchPRDetails(p.owner, p.repo, m.prNum)
 	if err != nil || pr == nil {
 		return false, fmt.Sprintf("could not fetch PR #%d: %v", m.prNum, err)
 	}
@@ -378,7 +378,7 @@ func (e *Engine) startAutoRepair(projectID, owner, repo string, m trainMember, p
 	}
 	sections = append(sections, "Once Validate completes again this issue re-queues and rejoins the train. If the repair does not converge within the cap, it is paused for a human with the attempt history listed.")
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — auto-repair started**\n\n%s", strings.Join(sections, "\n\n"))
-	if _, err := e.client.AddComment(owner, repo, m.item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, m.item.Number, msg); err != nil {
 		e.logf(m.item.Number, "merge-train", "warn: could not post auto-repair comment: %v\n", err)
 	}
 

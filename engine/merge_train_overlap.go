@@ -92,7 +92,7 @@ func (e *Engine) prFiles(owner, repo string, m trainMember) (files []string, ok 
 
 	// The live client, never the board cache: a fresh formation is about to commit to a
 	// batch composition, and this is a REST read bounded by max_batch_size.
-	got, err := e.client.FetchPRFiles(owner, repo, m.prNum)
+	got, err := e.scopedClientNamed("merge-train").FetchPRFiles(owner, repo, m.prNum)
 	if err != nil {
 		e.logf(m.item.Number, "merge-train", "overlap check: could not read changed files of PR #%d: %v — admitting #%d unchecked\n", m.prNum, err, m.item.Number)
 		return nil, false

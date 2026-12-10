@@ -48,7 +48,7 @@ func (e *Engine) evalTrialCI(ctx context.Context, owner, repo string, prNum int,
 	timing := e.ciInfraTimingOrDefault()
 	logRepo := owner + "/" + repo
 
-	_, mergeableState, err := e.client.FetchPRMergeableFields(owner, repo, prNum)
+	_, mergeableState, err := e.scopedClientNamed("merge-train").FetchPRMergeableFields(owner, repo, prNum)
 	mergeableAccepted := false
 	if err != nil {
 		e.logfRepo(owner+"/"+repo, "merge-train", "warn: FetchPRMergeableFields failed for PR #%d: %v\n", prNum, err)
@@ -76,7 +76,7 @@ func (e *Engine) evalTrialCI(ctx context.Context, owner, repo string, prNum int,
 	rerunWaiting := rerunPastDwell && timing.now().Sub(st.rr.at) < timing.rerunSettleDwell+timing.rerunMaxWait &&
 		e.rerunInFlight(logRepo, owner, repo, trialSHA, st.rr.runIDs)
 
-	checkRuns, err := e.client.FetchCheckRuns(owner, repo, trialSHA)
+	checkRuns, err := e.scopedClientNamed("merge-train").FetchCheckRuns(owner, repo, trialSHA)
 	if err == nil {
 		// #2614: a fail-fast-cancelled run with a failed step is a failure, so it takes
 		// the Failed branch below (one re-run, then red) and never the infra verdict.
@@ -280,7 +280,7 @@ func (e *Engine) dirtyTrialVerdict(logRepo, owner, repo string, prNum int, trial
 			TrialSHA: trialSHA,
 		}, true
 	}
-	behind, err := e.client.FetchCommitsBehind(owner, repo, probe.baseBranch, probe.trialBranch)
+	behind, err := e.scopedClientNamed("merge-train").FetchCommitsBehind(owner, repo, probe.baseBranch, probe.trialBranch)
 	switch {
 	case err != nil:
 		note := fmt.Sprintf("The trial PR reported mergeable_state \"dirty\" and the base branch %s could not be read to tell whether it moved (%v) — treating the trial as stale.", probe.baseBranch, err)

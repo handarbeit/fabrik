@@ -232,7 +232,7 @@ func getLastDeepFetch(t *testing.T, h *probeDriftHarness) time.Time {
 func TestProbeDrift_InvalidationAndDeepFetchDoNotWake(t *testing.T) {
 	h := newProbeDriftHarness(t, "Research", false, 5, 7, 7)
 	wakeCh := make(chan struct{}, 16)
-	h.eng.store.Subscribe(newWakeChObserver(wakeCh))
+	h.eng.store.Subscribe(newWakeChObserver(wakeCh, nil))
 	h.poll(3)
 	if got := h.deepFetchs.Load(); got != 1 {
 		t.Fatalf("deep fetches = %d, want 1 (the invalidation must have happened)", got)

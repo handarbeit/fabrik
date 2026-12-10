@@ -200,7 +200,7 @@ func (e *Engine) applyLayer1StatusRefresh(eventType string, payload []byte, cach
 			return
 		}
 		fetchedAt := time.Now()
-		fetchedItemID, fetchedStatus, err := e.client.LookupIssueProjectItem(projectID, ev.Repository.FullName, ev.Issue.Number)
+		fetchedItemID, fetchedStatus, err := e.scopedClientNamed("reconcile").LookupIssueProjectItem(projectID, ev.Repository.FullName, ev.Issue.Number)
 		if err != nil {
 			e.logf(ev.Issue.Number, "warn", "layer1 fallback lookup failed for %s#%d: %v\n", ev.Repository.FullName, ev.Issue.Number, err)
 			return
@@ -217,7 +217,7 @@ func (e *Engine) applyLayer1StatusRefresh(eventType string, payload []byte, cach
 		return
 	}
 	fetchedAt := time.Now()
-	status, err := e.client.FetchProjectItemStatus(itemID)
+	status, err := e.scopedClientNamed("reconcile").FetchProjectItemStatus(itemID)
 	if err != nil {
 		e.logf(ev.Issue.Number, "warn", "layer1 status fetch failed for %s: %v\n", itemID, err)
 		return

@@ -40,7 +40,7 @@ func (c *Client) ResolveOwner(login string) (ownerID, ownerType string, err erro
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(repositoryOwnerQuery, vars, &result); err != nil {
+	if err := c.graphqlRequest("ResolveOwner", repositoryOwnerQuery, vars, &result); err != nil {
 		return "", "", fmt.Errorf("resolving owner %q: %w", login, err)
 	}
 	if result.Data.RepositoryOwner == nil || result.Data.RepositoryOwner.ID == "" {
@@ -81,7 +81,7 @@ func (c *Client) FetchRepositoryID(owner, name string) (string, error) {
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(repositoryIDForBoardQuery, vars, &result); err != nil {
+	if err := c.graphqlRequest("FetchRepositoryID", repositoryIDForBoardQuery, vars, &result); err != nil {
 		return "", fmt.Errorf("fetching repository id for %s/%s: %w", owner, name, err)
 	}
 	if result.Data.Repository == nil || result.Data.Repository.ID == "" {
@@ -144,7 +144,7 @@ func (c *Client) CreateProjectV2(ownerID, title, repositoryID string) (projectID
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(mutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("CreateProjectV2", mutation, vars, &result); err != nil {
 		return "", 0, fmt.Errorf("creating project %q for owner %s: %w", title, ownerID, err)
 	}
 	if result.Data.CreateProjectV2.ProjectV2 == nil {
@@ -172,7 +172,7 @@ func (c *Client) SetProjectDescription(projectID, shortDescription string) error
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(updateProjectV2ShortDescriptionMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("SetProjectDescription", updateProjectV2ShortDescriptionMutation, vars, &result); err != nil {
 		return fmt.Errorf("setting description for project %s: %w", projectID, err)
 	}
 	return nil
@@ -259,7 +259,7 @@ func (c *Client) setStatusFieldOptions(fieldID string, options []StatusOptionInp
 	}
 
 	var result struct{}
-	if err := c.graphqlRequest(updateProjectV2FieldMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("setStatusFieldOptions", updateProjectV2FieldMutation, vars, &result); err != nil {
 		return fmt.Errorf("setting status field options for field %s: %w", fieldID, err)
 	}
 	return nil
@@ -317,7 +317,7 @@ func (c *Client) StatusOptionIDSupport() IDSupport {
 			} `json:"__type"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(fetchOptionInputFieldsQuery, map[string]interface{}{}, &result); err != nil {
+	if err := c.graphqlRequest("StatusOptionIDSupport", fetchOptionInputFieldsQuery, map[string]interface{}{}, &result); err != nil {
 		return IDUnknown
 	}
 	t := result.Data.Type
@@ -390,7 +390,7 @@ func (c *Client) BoardHasStatusValue(projectID string) (bool, error) {
 				} `json:"node"`
 			} `json:"data"`
 		}
-		if err := c.graphqlRequest(fetchBoardStatusPopulationQuery, vars, &result); err != nil {
+		if err := c.graphqlRequest("BoardHasStatusValue", fetchBoardStatusPopulationQuery, vars, &result); err != nil {
 			return true, fmt.Errorf("checking whether project %s has items with a Status: %w", projectID, err)
 		}
 		if result.Data.Node == nil || result.Data.Node.Items == nil {
@@ -485,7 +485,7 @@ func (c *Client) FetchProjectFields(projectID string) ([]ProjectField, error) {
 			} `json:"data"`
 		}
 
-		if err := c.graphqlRequest(fetchProjectFieldsQuery, vars, &result); err != nil {
+		if err := c.graphqlRequest("FetchProjectFields", fetchProjectFieldsQuery, vars, &result); err != nil {
 			return nil, fmt.Errorf("listing fields for project %s: %w", projectID, err)
 		}
 		if result.Data.Node == nil || result.Data.Node.Fields == nil {
@@ -547,7 +547,7 @@ func (c *Client) CreateProjectV2Field(projectID, name, dataType string) (string,
 		} `json:"data"`
 	}
 
-	if err := c.graphqlRequest(createProjectV2FieldMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("CreateProjectV2Field", createProjectV2FieldMutation, vars, &result); err != nil {
 		return "", fmt.Errorf("creating %s field %q on project %s: %w", dataType, name, projectID, err)
 	}
 	f := result.Data.CreateProjectV2Field.ProjectV2Field

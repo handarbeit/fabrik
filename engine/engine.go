@@ -382,6 +382,7 @@ type Engine struct {
 	lastProjectUpdatedAt time.Time            // last seen project.updatedAt from FetchProjectUpdatedAt gate; zero = not yet checked
 	faults               *testFaults          // TEST-ONLY (#2427): deliberately disabled ingestion behaviours for non-vacuity runs; nil in production
 	pollSeam             *pollSeam            // TEST-ONLY (#1978): bed poll hold/trigger seam; nil unless Config.PollControlFile is set; built in Run()
+	usage                apiUsageState        // per-endpoint API usage accounting, attribution and wake/poll counters (#2664, ADR 2664)
 	wakeCh               chan struct{}        // TUI sends on this to wake the poll loop immediately; nil if no TUI
 	stopCh               chan tui.StopRequest // TUI sends on this to stop a specific in-flight issue; nil if no TUI
 	sem                  chan struct{}        // semaphore bounding concurrent workers across poll cycles
@@ -1018,6 +1019,10 @@ func New(cfg Config) (*Engine, error) {
 	// wires its fault table to ObserveForgeResult instead.
 	ghClient.SetResultObserver(eng.ObserveForgeResult)
 
+	// Per-endpoint request accounting (#2664): opt-in on the concrete client, on
+	// the engine clock so the rolling window follows SetClock.
+	eng.usage.recorder = ghClient.EnableUsageAccounting(func() time.Time { return eng.now() })
+
 	eng.installTestFaults() // TEST-ONLY (#2427): inert unless FABRIK_TEST_FAULTS is set on a bed
 
 	if appModeOverride {
@@ -1158,7 +1163,7 @@ func (e *Engine) UseBoardCacheForTest() (*boardcache.CacheImpl, <-chan struct{})
 	cache := boardcache.NewCacheImpl(adapter, e.store, func(format string, args ...any) { e.logf(0, "cache", format, args...) })
 	e.readClient = cache
 	wake := make(chan struct{}, 4096)
-	e.store.Subscribe(newWakeChObserver(wake))
+	e.store.Subscribe(newWakeChObserver(wake, e.noteWakeRequested))
 	return cache, wake
 }
 

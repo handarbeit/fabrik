@@ -495,7 +495,7 @@ func TestDispatchCandidates_WorkerExitFreesSlotThenWakesPoll(t *testing.T) {
 	eng.cfg.MaxConcurrent = 1
 	eng.sem = make(chan struct{}, 1)
 	wakeCh := make(chan struct{}, 4)
-	eng.store.Subscribe(newWakeChObserver(wakeCh))
+	eng.store.Subscribe(newWakeChObserver(wakeCh, nil))
 
 	board := &gh.ProjectBoard{ProjectID: "PVT_1"}
 	item := gh.ProjectItem{Number: 41, Title: "Held", Status: "Research"}

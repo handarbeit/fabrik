@@ -178,7 +178,7 @@ func (c *Client) completeReviewThreads(prID string, first reviewThreadConn, need
 				} `json:"data"`
 			}
 			vars := map[string]interface{}{"id": prID, "cursor": page.EndCursor}
-			if err := c.graphqlRequest(fetchNodeReviewThreadsQuery, vars, &result); err != nil {
+			if err := c.graphqlRequest("completeReviewThreads", fetchNodeReviewThreadsQuery, vars, &result); err != nil {
 				return nil, 0, fmt.Errorf("fetching review threads for node %s: %w", prID, err)
 			}
 			if result.Data.Node == nil || result.Data.Node.ReviewThreads == nil {
@@ -238,7 +238,7 @@ func (c *Client) completeThreadComments(t *reviewThreadNode) error {
 			} `json:"data"`
 		}
 		vars := map[string]interface{}{"id": t.ID, "cursor": page.EndCursor}
-		if err := c.graphqlRequest(fetchThreadCommentsQuery, vars, &result); err != nil {
+		if err := c.graphqlRequest("completeThreadComments", fetchThreadCommentsQuery, vars, &result); err != nil {
 			return fmt.Errorf("fetching comments for review thread %s: %w", t.ID, err)
 		}
 		if result.Data.Node == nil || result.Data.Node.Comments == nil {

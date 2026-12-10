@@ -30,9 +30,9 @@ func (e *Engine) runProbeAndDeepFetch(cacheImpl *boardcache.CacheImpl) {
 	// factsAt stamps the overseer PR facts on the engine clock (#2122), so the
 	// read side compares like with like and a test clock stays coherent.
 	factsAt := e.now()
-	probeItems, probeProjectID, err := e.client.ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
+	probeItems, probeProjectID, err := e.scopedClientNamed("runProbeAndDeepFetch").ProbeProjectBoard(e.cfg.Owner, e.cfg.Repo, e.cfg.ProjectNum, e.cfg.OwnerType)
 	if err != nil {
-		_, graphqlStats := e.client.RateLimitStats()
+		_, graphqlStats := e.scopedClientNamed("runProbeAndDeepFetch").RateLimitStats()
 		if graphqlStats.Limit > 0 && (graphqlStats.Remaining == 0 || float64(graphqlStats.Remaining)/float64(graphqlStats.Limit) < rateLimitBackoffThreshold) {
 			// R2 (#1716): this probe attempt was rejected for rate limit, but
 			// this function has no stand-down mechanism of its own and cannot
@@ -142,7 +142,7 @@ func (e *Engine) runProbeAndDeepFetch(cacheImpl *boardcache.CacheImpl) {
 			}
 			e.logf(pi.Number, "cache", "probe: new item discovered — deep-fetching\n")
 			// live-read-audited: board-cache-backed deep fetch of a newly discovered item: the cache writes it to the Store
-			if fetchErr := e.readClient.FetchItemDetails(&minimal); fetchErr != nil {
+			if fetchErr := e.scopedReaderNamed("runProbeAndDeepFetch").FetchItemDetails(&minimal); fetchErr != nil {
 				e.logf(pi.Number, "warn", "probe: deep-fetch for new item failed: %v\n", fetchErr)
 				e.store.Apply(itemstate.DeepFetchFailed{Repo: repo, Number: pi.Number, At: time.Now()})
 			} else {

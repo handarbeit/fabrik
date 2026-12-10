@@ -5428,6 +5428,35 @@ What each event feeds, so you can judge whether to subscribe a webhook you confi
 
 `issue_dependencies` (a "blocked by" / "blocking" link added or removed) is **not** in the default list: whether `gh webhook forward` accepts it has not been confirmed against a live forwarding session, so by default dependency changes stay poll-driven in PAT mode and reach Fabrik within one poll interval. You can opt in with `--webhook-events` (or `FABRIK_WEBHOOK_EVENTS`, or `webhook_events:`), listing the default events plus `issue_dependencies`; a supported event then makes the change take effect on the next wake. The event is only a trigger — see [Dependency changes](#dependency-changes-issue_dependencies) below.
 
+### Where the GitHub Request Budget Goes (`api_usage`)
+
+If your daemon runs out of GitHub's hourly request budget (a Team-plan installation gets a flat
+5,000 REST requests an hour) the remaining-budget log line tells you it is gone but not why.
+Fabrik now counts every request its own GitHub client sends and tells you which endpoints and
+which parts of the engine spent it:
+
+- **`fabrik_health`** (the MCP tool of `fabrik mcp`) has an `api_usage` block for the last hour,
+  read from memory with no GitHub call. Per API (`rest`, `graphql`) it gives the request total and
+  its split by outcome (`ok`, `not_modified` for 304s, which do not count against the REST limit,
+  `rate_limited`, `error`), the ten busiest **operations** (a REST route such as
+  `GET /repos/{o}/{r}/commits/{sha}/check-runs`, or the GraphQL operation name) and the ten busiest
+  **scopes** (the poll phase or scan that made the request, such as `settleAwaitingCIScan` or
+  `merge-train`). Requests no scope claimed are shown as `unattributed`; that includes the
+  requests of some per-poll settle and cleanup helpers and the per-item gating reads made while
+  dispatching work, which are not yet attributed to a scope of their own, so a large `unattributed` count points at them rather than at a missing figure.
+- **`polls`** reports how many polls ran in the same hour and how many were started by an early
+  wake, with the wakes counted by reason, so you can divide requests by polls.
+- **One `[api-usage]` log line per hour** carries the same top operations and scopes, plus an explicit
+  `unattributed` request count for each API (so the bucket is never pushed out of the top list),
+  so the figures survive in `fabrik.log`.
+- `observed_seconds` says how long the counters have been running. It is short just after a
+  restart; do not read that as a quiet hour. GraphQL point costs are shown only where GitHub
+  reported them (`rateLimit { cost }`) and are otherwise counted as unknown.
+
+It covers the daemon's own GitHub client only: worker `gh` calls, GitHub App JWT calls, self-upgrade
+downloads and Pruefer share the installation's budget but are not in these figures. Nothing about
+the requests themselves changes; this is measurement only.
+
 ### Health States and TUI Indicator
 
 The TUI footer shows a webhook health indicator when webhook mode is enabled:

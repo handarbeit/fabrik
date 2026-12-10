@@ -1878,3 +1878,12 @@ the combined-status endpoint. It models no permission: the `statuses: write` gra
 also delivers a `status` webhook for each write; the sim has no transport layer. Whether a
 pending `fabrik/review` context blocks a PR's `mergeable_state` is decided by the sim only
 through required contexts (`SeedRequiredContexts`), as for any other status.
+
+## API usage accounting is not modelled (#2664)
+
+The daemon's per-endpoint request accounting (`github.UsageRecorder`, the `api_usage` block of
+`fabrik_health`, ADR 2664) lives in `github.Client`'s HTTP funnels. `simgh` implements
+`engine.GitHubClient` directly and never goes through them, so a sim scenario sees no route
+templates, operation names or GraphQL cost, and `fabrik_health` carries no `api_usage`. Poll and
+wake counters are engine-side and do work in the sim. Attribution is tested in
+`engine/api_usage_test.go` with a real `*gh.Client` over `httptest`.

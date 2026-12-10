@@ -91,7 +91,7 @@ func (c *Client) ResolveReviewThread(threadID string) error {
 			} `json:"resolveReviewThread"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(query, vars, &result); err != nil {
+	if err := c.graphqlRequest("ResolveReviewThread", query, vars, &result); err != nil {
 		return fmt.Errorf("resolving review thread %s: %w", threadID, err)
 	}
 	return nil
@@ -144,7 +144,7 @@ func (c *Client) AddReviewReaction(subjectNodeID, content string) error {
 			} `json:"addReaction"`
 		} `json:"data"`
 	}
-	if err := c.graphqlRequest(addReactionMutation, vars, &result); err != nil {
+	if err := c.graphqlRequest("AddReviewReaction", addReactionMutation, vars, &result); err != nil {
 		return fmt.Errorf("adding %q reaction to review %s: %w", content, subjectNodeID, err)
 	}
 	return nil

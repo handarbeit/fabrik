@@ -32,7 +32,7 @@ func drainWakeCh(ch chan struct{}) {
 func TestWakeChObserver_SendsOnStatusChanged(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	store.Apply(itemstate.LocalStatusUpdated{Repo: "owner/repo", Number: 1, NewStatus: "Plan"})
@@ -46,7 +46,7 @@ func TestWakeChObserver_SendsOnStatusChanged(t *testing.T) {
 func TestWakeChObserver_SendsOnLabelsChanged(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	store.Apply(itemstate.IssueLabeled{Repo: "owner/repo", Number: 1, Label: "fabrik:yolo"})
@@ -60,7 +60,7 @@ func TestWakeChObserver_SendsOnLabelsChanged(t *testing.T) {
 func TestWakeChObserver_SendsOnPRReviewSubmitted(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	// PRReviewSubmitted emits LinkedPRChanged, which is in wakeChFlags.
@@ -80,7 +80,7 @@ func TestWakeChObserver_SendsOnPRReviewSubmitted(t *testing.T) {
 func TestWakeChObserver_SendsOnAssigneesChanged(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	store.Apply(itemstate.IssueAssigneesUpdated{Repo: "owner/repo", Number: 1, Assignees: []string{"user1"}})
@@ -94,7 +94,7 @@ func TestWakeChObserver_SendsOnAssigneesChanged(t *testing.T) {
 func TestWakeChObserver_SkipsInvocationChanged(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	store.Apply(itemstate.InvocationRecorded{Repo: "owner/repo", Number: 1, Completed: true})
@@ -108,7 +108,7 @@ func TestWakeChObserver_SkipsInvocationChanged(t *testing.T) {
 func TestWakeChObserver_UnsubscribeStopsSends(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	unsub()
 
 	store.Apply(itemstate.LocalStatusUpdated{Repo: "owner/repo", Number: 1, NewStatus: "Plan"})
@@ -124,7 +124,7 @@ func TestWakeChObserver_NonBlockingWhenFull(t *testing.T) {
 	// Pre-fill the channel so the second send would block without the default branch.
 	wakeCh <- struct{}{}
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	// Should not deadlock.
@@ -235,7 +235,7 @@ func TestMayNeedWorkObserver_SkipsWorkerLifecycleChanged(t *testing.T) {
 func TestWakeChObserver_FiresOnWorkerLifecycleChanged(t *testing.T) {
 	wakeCh := make(chan struct{}, 1)
 	store := newTestStore()
-	unsub := store.Subscribe(newWakeChObserver(wakeCh))
+	unsub := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	defer unsub()
 
 	// Seed WorkerEntered so WorkerExited produces a real WorkerLifecycleChanged.
@@ -449,7 +449,7 @@ func TestObservers_ConcurrentApplyIsRaceFree(t *testing.T) {
 	set := make(map[string]bool)
 
 	store := newTestStore()
-	u1 := store.Subscribe(newWakeChObserver(wakeCh))
+	u1 := store.Subscribe(newWakeChObserver(wakeCh, nil))
 	u2 := store.Subscribe(newMayNeedWorkObserver(&mu, &set))
 	defer u1()
 	defer u2()
@@ -658,7 +658,7 @@ func TestLiveReadOrigin_NoWakeButCycleSetAdmission(t *testing.T) {
 	flags := itemstate.CommentsChanged | itemstate.LabelsChanged
 	ch := itemstate.Change{Repo: "o/r", Number: 1, Fields: flags, Origin: itemstate.OriginLiveRead}
 
-	newWakeChObserver(wakeCh).OnChange(ch, itemstate.Snapshot{})
+	newWakeChObserver(wakeCh, nil).OnChange(ch, itemstate.Snapshot{})
 	if len(wakeCh) != 0 {
 		t.Fatal("a live-read change woke the poll loop")
 	}
@@ -672,7 +672,7 @@ func TestLiveReadOrigin_NoWakeButCycleSetAdmission(t *testing.T) {
 // never wake the poll loop, while the same flags from any other origin do.
 func TestWakeChObserver_IgnoresProbeOrigin(t *testing.T) {
 	wakeCh := make(chan struct{}, 4)
-	obs := newWakeChObserver(wakeCh)
+	obs := newWakeChObserver(wakeCh, nil)
 	flags := itemstate.LinkedPRChanged | itemstate.StatusChanged
 
 	obs.OnChange(itemstate.Change{Repo: "o/r", Number: 1, Fields: flags, Origin: itemstate.OriginProbe}, itemstate.Snapshot{})

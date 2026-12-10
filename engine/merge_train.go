@@ -1226,7 +1226,7 @@ func (e *Engine) beginTrainRun(ctx context.Context, state *mergeTrainWorkerState
 func (e *Engine) fetchTrainMembers(ctx context.Context, owner, repo string, batch []gh.ProjectItem) []trainMember {
 	var members []trainMember
 	for _, member := range batch {
-		pr, fetchErr := e.client.FetchLinkedPR(owner, repo, member.Number)
+		pr, fetchErr := e.scopedClientNamed("merge-train").FetchLinkedPR(owner, repo, member.Number)
 		if fetchErr != nil || pr == nil {
 			e.logf(member.Number, "merge-train", "cannot fetch linked PR for #%d: %v — ejecting\n", member.Number, fetchErr)
 			// Out of scope for #1420 (no combined-Validate diagnostic exists yet at
@@ -1538,7 +1538,7 @@ func (e *Engine) openTrial(ctx context.Context, p trialParams, members []trainMe
 		p.baseBranch, strings.Join(memberRefs, "\n"), strings.Join(closesLines, "\n"), mergeTrainBatchMarker)
 
 	trialBranch := "fabrik/merge-train/" + trialName
-	prNum, err := e.client.CreateDraftPR(p.owner, p.repo, prTitle, trialBranch, p.baseBranch, prBody, 0)
+	prNum, err := e.scopedClientNamed("merge-train").CreateDraftPR(p.owner, p.repo, prTitle, trialBranch, p.baseBranch, prBody, 0)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("creating draft CI PR: %w", err)
 	}
@@ -1755,7 +1755,7 @@ func (e *Engine) addCommentWithRetry(owner, repo string, issueNumber, prNum int,
 	const maxAttempts = 3
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		_, err := e.client.AddComment(owner, repo, prNum, body)
+		_, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, prNum, body)
 		if err == nil {
 			return true
 		}
@@ -1815,7 +1815,7 @@ func isDefaultPartitionKey(owner, repo, trainKey string) bool {
 // a train partitioned onto an explicit base: branch has nothing to contradict, so this
 // returns false immediately without touching the network (R5, zero-cost on the common path).
 //
-// R2: when triggered, it reads each member's labels LIVE via e.client.FetchLabels — never
+// R2: when triggered, it reads each member's labels LIVE via e.scopedClientNamed("merge-train").FetchLabels — never
 // e.readClient (boardcache-backed; CacheImpl.FetchLabels serves the cached snapshot whenever
 // the cache isn't paused) and never the member's own cached item.Labels. This is deliberate:
 // the #1688 incident shape is exactly a cached/stale label disagreeing with a live one, and a
@@ -1834,7 +1834,7 @@ func (e *Engine) refuseIfBaseContradictsMembers(owner, repo, baseBranch, trainKe
 	var contradictions []string
 	for _, m := range members {
 		// live-read-audited: batch-member labels at formation; the train avoids Store-sourced member state (ADR 1208, 1773)
-		labels, err := e.client.FetchLabels(owner, repo, m.item.Number)
+		labels, err := e.scopedClientNamed("merge-train").FetchLabels(owner, repo, m.item.Number)
 		if err != nil {
 			contradictions = append(contradictions, fmt.Sprintf("#%d (label read failed: %v)", m.item.Number, err))
 			continue
@@ -1917,7 +1917,7 @@ func (e *Engine) landSingleton(ctx context.Context, state *mergeTrainWorkerState
 	case existing != nil:
 		prNum = existing.Number
 		if existing.Draft {
-			if rerr := e.client.MarkPRReady(p.owner, p.repo, prNum); rerr != nil {
+			if rerr := e.scopedClientNamed("merge-train").MarkPRReady(p.owner, p.repo, prNum); rerr != nil {
 				e.logf(m.item.Number, "merge-train", "cannot mark singleton trial PR #%d ready for #%d: %v — leaving in Queued\n", prNum, m.item.Number, rerr)
 				return
 			}
@@ -1929,7 +1929,7 @@ func (e *Engine) landSingleton(ctx context.Context, state *mergeTrainWorkerState
 			"Lands #%d — %s — one-at-a-time after the batch could not be landed together.\n\n"+
 			"Do not merge manually; Fabrik manages the landing step.",
 			m.item.Number, m.item.Title)
-		prNum, err = e.client.CreatePR(p.owner, p.repo, title, trialBranch, p.baseBranch, body)
+		prNum, err = e.scopedClientNamed("merge-train").CreatePR(p.owner, p.repo, title, trialBranch, p.baseBranch, body)
 		if err != nil {
 			e.logf(m.item.Number, "merge-train", "cannot create singleton landing PR for #%d: %v\n", m.item.Number, err)
 			return
@@ -1978,7 +1978,7 @@ func (e *Engine) landSingleton(ctx context.Context, state *mergeTrainWorkerState
 	if m.prNum != 0 {
 		landedComment := fmt.Sprintf("🏭 **Fabrik merge-train** — Landed one-at-a-time via singleton PR #%d.", prNum)
 		e.addLandedCommentWithRetry(p.owner, p.repo, m.item.Number, m.prNum, landedComment)
-		if closeErr := e.client.CloseIssue(p.owner, p.repo, m.prNum); closeErr != nil {
+		if closeErr := e.scopedClientNamed("merge-train").CloseIssue(p.owner, p.repo, m.prNum); closeErr != nil {
 			e.logf(m.item.Number, "merge-train", "warn: could not close member PR #%d: %v\n", m.prNum, closeErr)
 		}
 	}
@@ -1989,7 +1989,7 @@ func (e *Engine) landSingleton(ctx context.Context, state *mergeTrainWorkerState
 	// left landed-but-open (the member PR is closed-not-merged). On failure, the
 	// outstanding close is durably recorded (fabrik:awaiting-member-close) and retried
 	// by the settle scan in poll.go every poll until it succeeds or escalates — ADR-061.
-	if closeErr := e.client.CloseIssue(p.owner, p.repo, m.item.Number); closeErr != nil {
+	if closeErr := e.scopedClientNamed("merge-train").CloseIssue(p.owner, p.repo, m.item.Number); closeErr != nil {
 		e.logf(m.item.Number, "merge-train", "warn: could not close member issue #%d: %v — will retry via settle scan\n", m.item.Number, closeErr)
 		e.markMergeTrainMemberCloseOutstanding(m.item, p.owner, p.repo)
 	} else {
@@ -2037,7 +2037,7 @@ func (e *Engine) singletonFastPathEligible(p trialParams, m trainMember, pr *gh.
 		return false, "no pinned base SHA available"
 	}
 
-	behind, err := e.client.FetchCommitsBehind(p.owner, p.repo, p.baseSHA, m.headSHA)
+	behind, err := e.scopedClientNamed("merge-train").FetchCommitsBehind(p.owner, p.repo, p.baseSHA, m.headSHA)
 	if err != nil {
 		return false, fmt.Sprintf("could not confirm pinned base is an ancestor of the member's head: %v", err)
 	}
@@ -2049,7 +2049,7 @@ func (e *Engine) singletonFastPathEligible(p trialParams, m trainMember, pr *gh.
 		return false, fmt.Sprintf("mergeable_state %q not accepted", pr.MergeableState)
 	}
 
-	checkRuns, err := e.client.FetchCheckRuns(p.owner, p.repo, m.headSHA)
+	checkRuns, err := e.scopedClientNamed("merge-train").FetchCheckRuns(p.owner, p.repo, m.headSHA)
 	if err != nil {
 		return false, fmt.Sprintf("could not fetch check runs for %s: %v", m.headSHA, err)
 	}
@@ -2261,9 +2261,9 @@ func (e *Engine) liveLandingState(state *mergeTrainWorkerState, p trialParams, i
 		err    error
 	)
 	if item.ItemID != "" {
-		status, err = e.client.FetchProjectItemStatus(item.ItemID)
+		status, err = e.scopedClientNamed("merge-train").FetchProjectItemStatus(item.ItemID)
 	} else {
-		_, status, err = e.client.LookupIssueProjectItem(state.projectID, itemOwnerRepoString(item, p.owner+"/"+p.repo), item.Number)
+		_, status, err = e.scopedClientNamed("merge-train").LookupIssueProjectItem(state.projectID, itemOwnerRepoString(item, p.owner+"/"+p.repo), item.Number)
 	}
 	switch {
 	case err != nil:
@@ -2311,7 +2311,7 @@ func (e *Engine) dropLiveLandedMembers(state *mergeTrainWorkerState, p trialPara
 // not fall through to a trial this cycle — and false when the caller should
 // proceed to build the trial exactly as before this feature existed.
 func (e *Engine) trySingletonFastPath(ctx context.Context, state *mergeTrainWorkerState, p trialParams, m trainMember) bool {
-	pr, err := e.client.FetchPRDetails(p.owner, p.repo, m.prNum)
+	pr, err := e.scopedClientNamed("merge-train").FetchPRDetails(p.owner, p.repo, m.prNum)
 	if err != nil || pr == nil {
 		e.logf(m.item.Number, "merge-train", "singleton fast path: could not fetch PR #%d details: %v — building trial\n", m.prNum, err)
 		return false
@@ -2354,7 +2354,7 @@ func (e *Engine) trySingletonFastPath(ctx context.Context, state *mergeTrainWork
 	// this call — a push landing in between is rejected (gh.ErrHeadMoved: the
 	// client's live head read, which also wraps ErrConflict, GitHub's 409)
 	// rather than silently merged unvalidated.
-	if err := e.client.MergePRAtHeadSHA(p.owner, p.repo, m.prNum, m.headSHA); err != nil {
+	if err := e.scopedClientNamed("merge-train").MergePRAtHeadSHA(p.owner, p.repo, m.prNum, m.headSHA); err != nil {
 		e.logf(m.item.Number, "merge-train", "singleton fast path: merge of PR #%d failed: %v — leaving #%d in Queued for retry\n", m.prNum, err, m.item.Number)
 		p.episode.noteAbandoned(fmt.Sprintf("fast-path merge of PR #%d failed (left in Queued)", m.prNum))
 		return true
@@ -3533,7 +3533,7 @@ func (e *Engine) pauseRedSingleton(projectID, owner, repo string, m trainMember,
 	sections = append(sections, reentryInstruction(targetName, "This is not a merge-train ejection to retry in a future batch — fix the failing check(s) on this PR"))
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — validation failed**\n\n%s", strings.Join(sections, "\n\n"))
 
-	if _, err := e.client.AddComment(owner, repo, m.item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, m.item.Number, msg); err != nil {
 		e.logf(m.item.Number, "merge-train", "warn: could not post red-singleton comment: %v\n", err)
 	}
 
@@ -3641,7 +3641,7 @@ func (e *Engine) ejectMemberAtHead(owner, repo string, memberItem gh.ProjectItem
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — ejected**\n\n%s", strings.Join(sections, "\n\n"))
 
 	var commentID int
-	if id, commentErr := e.client.AddComment(owner, repo, memberItem.Number, msg); commentErr != nil {
+	if id, commentErr := e.scopedClientNamed("merge-train").AddComment(owner, repo, memberItem.Number, msg); commentErr != nil {
 		e.logf(memberItem.Number, "merge-train", "warn: could not post ejection comment: %v\n", commentErr)
 	} else {
 		commentID = id
@@ -3667,7 +3667,7 @@ func (e *Engine) ejectMemberAtHead(owner, repo string, memberItem gh.ProjectItem
 			pauseBody = pauseBody + "\n\n" + line
 		}
 		pauseMsg := fmt.Sprintf("🏭 **Fabrik merge-train — pausing after %d ejections**\n\n%s", count, pauseBody)
-		if _, err := e.client.AddComment(owner, repo, memberItem.Number, pauseMsg); err != nil {
+		if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, memberItem.Number, pauseMsg); err != nil {
 			e.logf(memberItem.Number, "merge-train", "warn: could not post pause comment: %v\n", err)
 		}
 		e.pauseMergeTrainMember(owner, repo, memberItem.Number, pauseCauseCycleLimit)
@@ -3702,7 +3702,7 @@ func (e *Engine) ejectMemberAtHead(owner, repo string, memberItem gh.ProjectItem
 // column instead.
 func (e *Engine) pauseMergeTrainMember(owner, repo string, issueNumber int, cause pauseCause) {
 	pausedRes := e.echo.Reserve("issues", "labeled", boardcache.ItemKey(owner+"/"+repo, issueNumber)+"+"+"fabrik:paused")
-	if err := e.client.AddLabelToIssue(owner, repo, issueNumber, "fabrik:paused"); err != nil {
+	if err := e.scopedClientNamed("merge-train").AddLabelToIssue(owner, repo, issueNumber, "fabrik:paused"); err != nil {
 		pausedRes.Cancel()
 		e.logf(issueNumber, "warn", "could not add fabrik:paused: %v\n", err)
 	} else {
@@ -3711,7 +3711,7 @@ func (e *Engine) pauseMergeTrainMember(owner, repo string, issueNumber int, caus
 		}
 	}
 	inputRes := e.echo.Reserve("issues", "labeled", boardcache.ItemKey(owner+"/"+repo, issueNumber)+"+"+"fabrik:awaiting-input")
-	if err := e.client.AddLabelToIssue(owner, repo, issueNumber, "fabrik:awaiting-input"); err != nil {
+	if err := e.scopedClientNamed("merge-train").AddLabelToIssue(owner, repo, issueNumber, "fabrik:awaiting-input"); err != nil {
 		inputRes.Cancel()
 		e.logf(issueNumber, "warn", "could not add fabrik:awaiting-input: %v\n", err)
 	} else {
@@ -3817,7 +3817,7 @@ func (e *Engine) rerouteQueuedMemberOffHolding(projectID string, item gh.Project
 
 	owner, repo := itemOwnerRepo(item, e.defaultRepo())
 	res := e.echo.ReserveIfSubscribed("projects_v2_item", "edited", item.ItemID)
-	if err := e.client.UpdateProjectItemStatus(projectID, item.ItemID, e.statusField.FieldID, optionID); err != nil {
+	if err := e.scopedClientNamed("merge-train").UpdateProjectItemStatus(projectID, item.ItemID, e.statusField.FieldID, optionID); err != nil {
 		res.Cancel()
 		e.logf(item.Number, "merge-train", "cannot reroute off holding stage — status move to %s failed: %v\n", target.Name, err)
 		return false
@@ -3863,7 +3863,7 @@ func (e *Engine) ejectQueuedMemberForReviewFindings(projectID string, item gh.Pr
 	// A live head (not the cached item's) keeps the count's head source consistent with the
 	// trial paths; unreadable means unknown, which never resets the count.
 	head := ""
-	if pr, err := e.client.FetchLinkedPR(owner, repo, item.Number); err == nil && pr != nil {
+	if pr, err := e.scopedClientNamed("merge-train").FetchLinkedPR(owner, repo, item.Number); err == nil && pr != nil {
 		head = pr.HeadSHA
 	}
 	e.ejectMemberAtHead(owner, repo, item, head, reason, nil, nil, false)
@@ -4051,7 +4051,7 @@ func (e *Engine) ejectQueuedMemberForComments(projectID string, item gh.ProjectI
 		"It has been moved back to **%s** so the comment can be processed, and it will re-queue once Validate completes again. "+
 		"This is not a train failure: the member is not paused and no ejection was counted.",
 		item.Number, targetName)
-	if _, err := e.client.AddComment(owner, repo, item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, item.Number, msg); err != nil {
 		e.logf(item.Number, "merge-train", "warn: could not post comment-eject comment: %v\n", err)
 	}
 	e.logf(item.Number, "merge-train", "#%d ejected for an unprocessed comment: rerouted to %s (not paused, no ejection counted)\n", item.Number, targetName)
@@ -4388,7 +4388,7 @@ func buildIntegrationPRBody(survivors []trainMember) string {
 // not better, for idempotency — so the marker must never be sufficient on its own (R1),
 // but it is also never necessary once branch identity has already gated the match.
 func (e *Engine) findIntegrationPR(owner, repo, trialBranch string) (*gh.PRDetails, error) {
-	prs, err := e.client.ListPRs(owner, repo)
+	prs, err := e.scopedClientNamed("merge-train").ListPRs(owner, repo)
 	if err != nil {
 		return nil, fmt.Errorf("listing PRs for integration PR search: %w", err)
 	}
@@ -4498,7 +4498,7 @@ func filterBatchByNumbers(batch []gh.ProjectItem, nums []int) []gh.ProjectItem {
 // singletonFastPathEligible already established (ADR-1644) — worst case is one
 // extra rebase-and-revalidate cycle per persistent error, not an unbounded loop.
 func (e *Engine) trialBehind(owner, repo, baseBranch, trialBranch string) bool {
-	behind, err := e.client.FetchCommitsBehind(owner, repo, baseBranch, trialBranch)
+	behind, err := e.scopedClientNamed("merge-train").FetchCommitsBehind(owner, repo, baseBranch, trialBranch)
 	if err != nil {
 		e.logfRepo(owner+"/"+repo, "merge-train", "warn: FetchCommitsBehind(%s...%s) failed: %v — assuming behind (fail closed)\n", baseBranch, trialBranch, err)
 		return true
@@ -4618,7 +4618,7 @@ func (e *Engine) escalateStrandedTrainMember(projectID, owner, repo string, item
 	}
 	msg := fmt.Sprintf("🏭 **Fabrik merge-train — landing failed**\n\n%s", strings.Join(sections, "\n\n"))
 
-	if _, err := e.client.AddComment(owner, repo, item.Number, msg); err != nil {
+	if _, err := e.scopedClientNamed("merge-train").AddComment(owner, repo, item.Number, msg); err != nil {
 		e.logf(item.Number, "merge-train", "warn: could not post landing-failure comment: %v\n", err)
 	}
 
@@ -4738,7 +4738,7 @@ func (e *Engine) landMergeTrainBatch(ctx context.Context, state *mergeTrainWorke
 		// The reused PR is the trial's draft CI PR — promote it to ready-for-review
 		// so it can be merged (GitHub refuses to merge a draft).
 		if integrationPR.Draft && !alreadyMerged {
-			if rerr := e.client.MarkPRReady(owner, repo, integrationPRNum); rerr != nil {
+			if rerr := e.scopedClientNamed("merge-train").MarkPRReady(owner, repo, integrationPRNum); rerr != nil {
 				e.logfRepo(repoKey, "merge-train", "cannot mark integration PR #%d ready for %s: %v — leaving members in Queued\n", integrationPRNum, repoKey, rerr)
 				return
 			}
@@ -4749,7 +4749,7 @@ func (e *Engine) landMergeTrainBatch(ctx context.Context, state *mergeTrainWorke
 		title := buildIntegrationPRTitle(survivors)
 		body := buildIntegrationPRBody(survivors)
 		prBody = body
-		integrationPRNum, err = e.client.CreatePR(owner, repo, title, trialBranch, baseBranch, body)
+		integrationPRNum, err = e.scopedClientNamed("merge-train").CreatePR(owner, repo, title, trialBranch, baseBranch, body)
 		if err != nil {
 			e.logfRepo(repoKey, "merge-train", "cannot create integration PR for %s: %v\n", repoKey, err)
 			return
@@ -4852,7 +4852,7 @@ func (e *Engine) landMergeTrainBatch(ctx context.Context, state *mergeTrainWorke
 		if m.prNum != 0 {
 			landedComment := fmt.Sprintf("🏭 **Fabrik merge-train** — Landed via batch PR #%d.", integrationPRNum)
 			e.addLandedCommentWithRetry(owner, repo, m.item.Number, m.prNum, landedComment)
-			if closeErr := e.client.CloseIssue(owner, repo, m.prNum); closeErr != nil {
+			if closeErr := e.scopedClientNamed("merge-train").CloseIssue(owner, repo, m.prNum); closeErr != nil {
 				e.logf(m.item.Number, "merge-train", "warn: could not close member PR #%d: %v\n", m.prNum, closeErr)
 			} else {
 				e.logf(m.item.Number, "merge-train", "closed member PR #%d\n", m.prNum)
@@ -4864,7 +4864,7 @@ func (e *Engine) landMergeTrainBatch(ctx context.Context, state *mergeTrainWorke
 		// non-default bases and any auto-close lag (idempotent — no-op if already
 		// closed). The member PR is closed-not-merged, so its own Closes #N never
 		// fires — without this the issue is left landed-but-open.
-		if closeErr := e.client.CloseIssue(owner, repo, m.item.Number); closeErr != nil {
+		if closeErr := e.scopedClientNamed("merge-train").CloseIssue(owner, repo, m.item.Number); closeErr != nil {
 			e.logf(m.item.Number, "merge-train", "warn: could not close member issue #%d: %v\n", m.item.Number, closeErr)
 		} else {
 			e.logf(m.item.Number, "merge-train", "closed member issue #%d\n", m.item.Number)
@@ -4900,7 +4900,7 @@ func (e *Engine) dissolveBatch(state *mergeTrainWorkerState, p trialParams, prNu
 
 	// Close the integration/CI PR if we have one (PRs are issues; no ClosePR).
 	if prNum != 0 {
-		if err := e.client.CloseIssue(p.owner, p.repo, prNum); err != nil {
+		if err := e.scopedClientNamed("merge-train").CloseIssue(p.owner, p.repo, prNum); err != nil {
 			e.logfRepo(repoKey, "merge-train", "warn: could not close PR #%d during dissolve: %v\n", prNum, err)
 		}
 	}
@@ -4915,7 +4915,7 @@ func (e *Engine) dissolveBatch(state *mergeTrainWorkerState, p trialParams, prNu
 		"This issue remains in the Queued column, untouched, and will be picked up by a fresh train on the next poll.",
 		reason)
 	for _, m := range members {
-		if _, err := e.client.AddComment(p.owner, p.repo, m.Number, msg); err != nil {
+		if _, err := e.scopedClientNamed("merge-train").AddComment(p.owner, p.repo, m.Number, msg); err != nil {
 			e.logf(m.Number, "merge-train", "warn: could not post dissolve comment: %v\n", err)
 		}
 		e.setStatusLine(m, statusLineQueuedWaiting)
@@ -5113,7 +5113,7 @@ func (e *Engine) landGreenBatchRun(ctx context.Context, r *trainRun, state *merg
 func (e *Engine) reconstructTrainState(ctx context.Context, state *mergeTrainWorkerState, p trialParams, batch []gh.ProjectItem) bool {
 	repoKey := p.owner + "/" + p.repo
 
-	prs, err := e.client.ListPRs(p.owner, p.repo)
+	prs, err := e.scopedClientNamed("merge-train").ListPRs(p.owner, p.repo)
 	if err != nil {
 		e.logfRepo(repoKey, "merge-train", "reconstruct: ListPRs failed for %s: %v — proceeding fresh\n", repoKey, err)
 		return false
@@ -5168,7 +5168,7 @@ func (e *Engine) reconstructTrainState(ctx context.Context, state *mergeTrainWor
 				continue
 			}
 			e.logfRepo(repoKey, "merge-train", "reconstruct: closing stale open train PR #%d (no members still Queued) for %s\n", prs[i].Number, repoKey)
-			if cerr := e.client.CloseIssue(p.owner, p.repo, prs[i].Number); cerr != nil {
+			if cerr := e.scopedClientNamed("merge-train").CloseIssue(p.owner, p.repo, prs[i].Number); cerr != nil {
 				e.logfRepo(repoKey, "merge-train", "warn: could not close stale train PR #%d: %v\n", prs[i].Number, cerr)
 			}
 			if tn := trialNameFromBranch(prs[i].HeadRefName); tn != "" {

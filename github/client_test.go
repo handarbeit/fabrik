@@ -45,7 +45,7 @@ func TestGraphqlRequest_Success(t *testing.T) {
 		} `json:"data"`
 	}
 
-	err := c.graphqlRequest("{ viewer { login } }", nil, &result)
+	err := c.graphqlRequest("test", "{ viewer { login } }", nil, &result)
 	if err != nil {
 		t.Fatalf("graphqlRequest: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestGraphqlRequest_EmptyTokenOmitsAuthHeader(t *testing.T) {
 		} `json:"data"`
 	}
 
-	err := c.graphqlRequest("{ viewer { login } }", nil, &result)
+	err := c.graphqlRequest("test", "{ viewer { login } }", nil, &result)
 	if err != nil {
 		t.Fatalf("graphqlRequest: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestGraphqlRequest_HTTPError(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for 500 response")
 	}
@@ -109,7 +109,7 @@ func TestGraphqlRequest_401ContainsHint(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for 401 response")
 	}
@@ -127,7 +127,7 @@ func TestGraphqlRequest_403ContainsHint(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for 403 response")
 	}
@@ -145,7 +145,7 @@ func TestGraphqlRequest_500NoHint(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for 500 response")
 	}
@@ -163,7 +163,7 @@ func TestGraphqlRequest_GraphQLError(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for GraphQL error response")
 	}
@@ -178,7 +178,7 @@ func TestGraphqlRequest_MalformedJSON(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for malformed JSON")
 	}
@@ -300,7 +300,7 @@ func TestGraphqlRequest_WithVariables(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	err := c.graphqlRequest("query($owner: String!) { }", map[string]interface{}{"owner": "test-owner"}, &result)
+	err := c.graphqlRequest("test", "query($owner: String!) { }", map[string]interface{}{"owner": "test-owner"}, &result)
 	if err != nil {
 		t.Fatalf("graphqlRequest: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestGraphqlRequest_ConnectionRefused(t *testing.T) {
 	c := NewClientWithBaseURL("token", "http://127.0.0.1:1")
 	c.httpClient.Timeout = 2 * time.Second // avoid 30s hang on connection refused
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for connection refused")
 	}
@@ -319,7 +319,7 @@ func TestGraphqlRequest_ConnectionRefused(t *testing.T) {
 func TestGraphqlRequest_InvalidURL(t *testing.T) {
 	c := NewClientWithBaseURL("token", "://bad-base")
 	var result struct{}
-	err := c.graphqlRequest("{ test }", nil, &result)
+	err := c.graphqlRequest("test", "{ test }", nil, &result)
 	if err == nil {
 		t.Fatal("expected error for invalid base URL")
 	}
@@ -403,7 +403,7 @@ func TestRateLimitStats_StoresOnRequest(t *testing.T) {
 
 	c := NewClientWithBaseURL("token", srv.URL)
 	var result struct{}
-	if err := c.graphqlRequest("{ test }", nil, &result); err != nil {
+	if err := c.graphqlRequest("test", "{ test }", nil, &result); err != nil {
 		t.Fatalf("graphqlRequest: %v", err)
 	}
 
@@ -433,7 +433,7 @@ func TestRateLimitStats_Concurrent(t *testing.T) {
 		go func() {
 			defer func() { done <- struct{}{} }()
 			var result struct{}
-			c.graphqlRequest("{ test }", nil, &result) //nolint:errcheck
+			c.graphqlRequest("test", "{ test }", nil, &result) //nolint:errcheck
 		}()
 	}
 	for i := 0; i < 5; i++ {
