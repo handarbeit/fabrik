@@ -89,6 +89,14 @@ type clientCore struct {
 	// means no If-None-Match is ever sent. See EnableConditionalRequests.
 	cond *condCache
 
+	// eventsCond is the dedicated label-event page cache (#2670); nil = off.
+	// Guarded by mu. See EnableLabelEventRevalidation.
+	eventsCond *condCache
+
+	// labelEventRevalidationDisabled is the test-only neutralisation seam for
+	// it. See SetLabelEventRevalidationDisabledForTest.
+	labelEventRevalidationDisabled atomic.Bool
+
 	// observer is told every request's final outcome (#2393); see
 	// SetResultObserver. Guarded by mu.
 	observer ResultObserver
@@ -147,12 +155,16 @@ func (c *Client) SetToken(token string) {
 	changed := c.token != token
 	c.token = token
 	cond := c.cond
+	eventsCond := c.eventsCond
 	c.mu.Unlock()
 	// A cached ETag/body belongs to the identity that fetched it. Drop the
-	// cache on a real credential change rather than rely on GitHub's
-	// Vary: Authorization (#1952).
+	// caches on a real credential change rather than rely on GitHub's
+	// Vary: Authorization (#1952, #2670).
 	if changed && cond != nil {
 		cond.clear()
+	}
+	if changed && eventsCond != nil {
+		eventsCond.clear()
 	}
 }
 
