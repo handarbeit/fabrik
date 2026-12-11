@@ -171,6 +171,13 @@ func (c *Client) EnableLabelEventRevalidation() {
 	}
 }
 
+// LabelEventRevalidationEnabled reports whether the label-event page cache is on.
+func (c *Client) LabelEventRevalidationEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.eventsCond != nil
+}
+
 // labelEventCache returns the dedicated cache, or nil when revalidation is off
 // or neutralised for a test.
 func (c *Client) labelEventCache() *condCache {

@@ -1023,6 +1023,12 @@ func New(cfg Config) (*Engine, error) {
 	// the engine clock so the rolling window follows SetClock.
 	eng.usage.recorder = ghClient.EnableUsageAccounting(func() time.Time { return eng.now() })
 
+	// Label-time reads revalidate each events page with If-None-Match (#2670,
+	// ADR 2670): an unchanged history is a free 304, and the answer is
+	// recomputed from the validated pages, so it is never older than a live read.
+	// A dedicated cache: no other engine read becomes conditional.
+	ghClient.EnableLabelEventRevalidation()
+
 	eng.installTestFaults() // TEST-ONLY (#2427): inert unless FABRIK_TEST_FAULTS is set on a bed
 
 	if appModeOverride {
