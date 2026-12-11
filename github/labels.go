@@ -220,6 +220,10 @@ func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labe
 		if len(events) == 0 {
 			break
 		}
+		// Stop on a short page (#2670): a page under restPageSize is the last
+		// one, so the trailing empty-page request is pure cost. A full page
+		// still triggers another request.
+		shortPage := len(events) < restPageSize && !c.shortPageStopDisabled.Load()
 		for _, ev := range events {
 			if ev.Event != kind || ev.Label == nil || ev.Label.Name != labelName {
 				continue
@@ -231,6 +235,9 @@ func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labe
 			if t.After(latest) {
 				latest = t
 			}
+		}
+		if shortPage {
+			break
 		}
 	}
 	return latest, nil
