@@ -168,7 +168,7 @@ func (e *Engine) headRestartRemaining(owner, repo string, item gh.ProjectItem, p
 // predate the push); the per-SHA cache makes that one PR read per poll while the
 // ladder is engaged. Reports whether the cycle was reset.
 func (e *Engine) resetLadderOnNewHead(owner, repo string, item gh.ProjectItem, prNumber int) bool {
-	repromptedAt, err := e.labelAppliedAt(item, owner, repo, botRepromptedLabel)
+	repromptedAt, err := e.labelAppliedAt(item, owner, repo, botRepromptedLabel, readerReviewWait)
 	if err != nil || repromptedAt.IsZero() {
 		return false
 	}
