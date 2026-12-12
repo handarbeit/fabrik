@@ -214,7 +214,7 @@ func (e *Engine) repairLabel(r labelDivergence) {
 	// after the engine's write means a person lifted it (ADR 1813).
 	if needPause {
 		// live-read-audited: the event log is the only evidence that tells a human removal from a lost write; a failed read is doubt, and doubt re-applies nothing
-		removedAt, rerr := e.client.FetchLabelRemovedAt(owner, repo, r.number, r.label)
+		removedAt, rerr := e.labelTimeClient(readerLabelRepair).FetchLabelRemovedAt(owner, repo, r.number, r.label)
 		if rerr != nil {
 			e.reportLabelProblem(ref, r.label, fmt.Sprintf("could not read the removal history of %s: %v", r.label, rerr))
 			return

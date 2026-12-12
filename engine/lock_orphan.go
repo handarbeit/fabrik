@@ -249,7 +249,7 @@ func (e *Engine) reclaimOrphanedLock(en lockOrphanEntry, now time.Time, grace ti
 	// young label restarts the clock. A failed read proceeds on the in-memory clock.
 	if en.label == "fabrik:editing" {
 		// live-read-audited: the label's event time is the only owner-less evidence against another instance's live pass
-		if at, aerr := e.client.FetchLabelAppliedAt(owner, repoName, en.number, en.label); aerr == nil && !at.IsZero() && !at.After(now) && now.Sub(at) < grace {
+		if at, aerr := e.labelTimeClient(readerLockOrphan).FetchLabelAppliedAt(owner, repoName, en.number, en.label); aerr == nil && !at.IsZero() && !at.After(now) && now.Sub(at) < grace {
 			e.lockOrphans.setSince(en.repo, en.number, en.label, at)
 			return
 		}

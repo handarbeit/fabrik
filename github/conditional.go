@@ -150,6 +150,52 @@ func (c *Client) condCache() *condCache {
 	return c.cond
 }
 
+// Label-event page cache (#2670, ADR 2670). The events pages behind
+// FetchLabelAppliedAt/FetchLabelRemovedAt are revalidated with If-None-Match: a
+// 304 is unbilled and serves the already-decoded page, a 200 replaces it, and
+// the label time is recomputed from the (fresh or validated) pages on every
+// read, so an answer is never older than a live read. It is a separate cache
+// from `cond` so that turning it on changes no other read.
+const (
+	eventsCondMaxEntries = 1024
+	eventsCondMaxBytes   = 16 << 20
+)
+
+// EnableLabelEventRevalidation turns on conditional requests for the label-event
+// reads only. Idempotent. The engine calls it; Pruefer does not.
+func (c *Client) EnableLabelEventRevalidation() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.eventsCond == nil {
+		c.eventsCond = newCondCache(eventsCondMaxEntries, eventsCondMaxBytes)
+	}
+}
+
+// LabelEventRevalidationEnabled reports whether the label-event page cache is on.
+func (c *Client) LabelEventRevalidationEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.eventsCond != nil
+}
+
+// labelEventCache returns the dedicated cache, or nil when revalidation is off
+// or neutralised for a test.
+func (c *Client) labelEventCache() *condCache {
+	if c.labelEventRevalidationDisabled.Load() {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.eventsCond
+}
+
+// SetLabelEventRevalidationDisabledForTest makes the label-event read
+// unconditional again, so a test can show the revalidation is what saves the
+// billed request. Test-only.
+func (c *Client) SetLabelEventRevalidationDisabledForTest(disabled bool) {
+	c.labelEventRevalidationDisabled.Store(disabled)
+}
+
 const jsonAccept = "application/vnd.github+json"
 
 // condGetJSON GETs url and decodes the JSON body into out, using the client's
@@ -165,7 +211,13 @@ const jsonAccept = "application/vnd.github+json"
 // The cache key is the full URL (query string included) so a page-2 request
 // can never be answered from a page-1 entry.
 func condGetJSON[T any](c *Client, url string, out *T) error {
-	cache := c.condCache()
+	return condGetJSONIn(c, c.condCache(), url, out)
+}
+
+// condGetJSONIn is condGetJSON over an explicit cache (nil = unconditional).
+// The label-event read (#2670) uses its own dedicated cache so enabling it does
+// not make any other read on the client conditional.
+func condGetJSONIn[T any](c *Client, cache *condCache, url string, out *T) error {
 	if cache == nil {
 		return c.restGetJSON(url, out)
 	}

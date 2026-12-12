@@ -126,7 +126,7 @@ func (e *Engine) seedUsageLimitFromLabels(board *gh.ProjectBoard) bool {
 			break
 		}
 		owner, repo := itemOwnerRepo(item, e.defaultRepo())
-		at, err := e.labelAppliedAt(item, owner, repo, "fabrik:claude-limit")
+		at, err := e.labelAppliedAt(item, owner, repo, "fabrik:claude-limit", readerClaudeLimit)
 		if err != nil || at.IsZero() {
 			at = now
 		}

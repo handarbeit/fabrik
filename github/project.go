@@ -377,6 +377,7 @@ query($owner: String!, $projectNum: Int!, $cursor: String, $statusLine: String!,
       }
     }
   }
+  rateLimit { cost }
 }`
 
 // fetchProjectBoardOnce performs one full pagination pass and returns the
@@ -698,6 +699,7 @@ query($owner: String!, $projectNum: Int!, $cursor: String, $statusLine: String!,
       }
     }
   }
+  rateLimit { cost }
 }`
 
 func (c *Client) probeProjectBoardOnce(owner, repo string, projectNum int, ownerType string) ([]BoardProbeItem, string, int, int, error) {
@@ -930,6 +932,7 @@ query($id: ID!) {
       }
     }
   }
+  rateLimit { cost }
 }`
 
 // fetchItemDetailsResult is the decoded response shape for fetchItemDetailsQuery.
@@ -1543,6 +1546,7 @@ query($id: ID!) {
       updatedAt
     }
   }
+  rateLimit { cost }
 }`
 
 // FetchProjectUpdatedAt returns the updatedAt timestamp for the given project node ID.
@@ -1588,6 +1592,7 @@ query($id: ID!) {
       }
     }
   }
+  rateLimit { cost }
 }`
 
 // FetchProjectItemStatus fetches only the Status field value for a single project
@@ -1639,6 +1644,7 @@ query($id: ID!, $cursor: String) {
       }
     }
   }
+  rateLimit { cost }
 }`
 
 // FetchProjectItemStatusBatch fetches a map of projectItemNodeID → statusName for

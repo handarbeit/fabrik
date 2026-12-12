@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,10 +81,12 @@ func labelEventsServer(t *testing.T, pages []string, hits *int32) *httptest.Serv
 }
 
 func TestFetchLabelRemovedAt_LatestUnlabeledAcrossPages(t *testing.T) {
-	srv := labelEventsServer(t, []string{
-		`[{"event":"labeled","created_at":"2026-10-05T10:00:00Z","label":{"name":"fabrik:paused"}},
+	// Page 1 is full (restPageSize events) so the read goes on to page 2.
+	page1 := padLabelEventsPage(`{"event":"labeled","created_at":"2026-10-05T10:00:00Z","label":{"name":"fabrik:paused"}},
 		  {"event":"unlabeled","created_at":"2026-10-05T11:00:00Z","label":{"name":"fabrik:paused"}},
-		  {"event":"unlabeled","created_at":"2026-10-05T12:00:00Z","label":{"name":"other"}}]`,
+		  {"event":"unlabeled","created_at":"2026-10-05T12:00:00Z","label":{"name":"other"}}`, 3)
+	srv := labelEventsServer(t, []string{
+		page1,
 		`[{"event":"labeled","created_at":"2026-10-06T08:00:00Z","label":{"name":"fabrik:paused"}},
 		  {"event":"unlabeled","created_at":"2026-10-06T10:02:56Z","label":{"name":"fabrik:paused"}},
 		  {"event":"closed","created_at":"2026-10-07T00:00:00Z"}]`,
@@ -142,8 +145,8 @@ func TestFetchLabelRemovedAt_PageCapBounded(t *testing.T) {
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
-		// Never an empty page: the loop must stop at restMaxPages.
-		w.Write([]byte(`[{"event":"unlabeled","created_at":"2026-10-06T10:00:00Z","label":{"name":"fabrik:paused"}}]`))
+		// Never a short or empty page: the loop must stop at restMaxPages.
+		w.Write([]byte(fullLabelEventsPage("unlabeled", "fabrik:paused", "2026-10-06T10:00:00Z")))
 	}))
 	defer srv.Close()
 	c := NewClientWithBaseURL("token", srv.URL)
@@ -158,4 +161,105 @@ func TestFetchLabelRemovedAt_PageCapBounded(t *testing.T) {
 	if n := atomic.LoadInt32(&hits); n != restMaxPages {
 		t.Errorf("expected %d page requests, got %d", restMaxPages, n)
 	}
+}
+
+// fullLabelEventsPage returns a JSON page of exactly restPageSize events, the
+// first of which is the given label event and the rest unrelated "closed" ones.
+func fullLabelEventsPage(kind, label, at string) string {
+	var b strings.Builder
+	b.WriteString(`[{"event":"` + kind + `","created_at":"` + at + `","label":{"name":"` + label + `"}}`)
+	for i := 1; i < restPageSize; i++ {
+		b.WriteString(`,{"event":"closed","created_at":"2026-01-01T00:00:00Z"}`)
+	}
+	b.WriteString("]")
+	return b.String()
+}
+
+// R1 (#2670): a history shorter than one page costs exactly one request.
+func TestFetchLatestLabelEvent_ShortPageStopsAtOneRequest(t *testing.T) {
+	for _, disabled := range []bool{false, true} {
+		var hits int32
+		srv := labelEventsServer(t, []string{
+			`[{"event":"labeled","created_at":"2026-10-05T10:00:00Z","label":{"name":"fabrik:paused"}}]`,
+		}, &hits)
+		c := NewClientWithBaseURL("token", srv.URL)
+		c.SetShortPageStopDisabledForTest(disabled)
+
+		got, err := c.FetchLabelAppliedAt("o", "r", 1, "fabrik:paused")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if want := time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC); !got.Equal(want) {
+			t.Errorf("disabled=%v: got %v, want %v", disabled, got, want)
+		}
+		want := int32(1)
+		if disabled {
+			want = 2 // non-vacuity: the neutralised read pays the trailing empty page
+		}
+		if n := atomic.LoadInt32(&hits); n != want {
+			t.Errorf("disabled=%v: %d requests, want %d", disabled, n, want)
+		}
+	}
+}
+
+// An empty history is one request and a zero time.
+func TestFetchLatestLabelEvent_EmptyHistoryOneRequest(t *testing.T) {
+	var hits int32
+	srv := labelEventsServer(t, nil, &hits)
+	c := NewClientWithBaseURL("token", srv.URL)
+	got, err := c.FetchLabelRemovedAt("o", "r", 1, "fabrik:paused")
+	if err != nil || !got.IsZero() {
+		t.Fatalf("got %v, %v; want zero, nil", got, err)
+	}
+	if n := atomic.LoadInt32(&hits); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+}
+
+// Exactly one full page still needs the second request, and the answer is the
+// newest matching event across both pages.
+func TestFetchLatestLabelEvent_FullPageFetchesNext(t *testing.T) {
+	var hits int32
+	srv := labelEventsServer(t, []string{
+		fullLabelEventsPage("labeled", "fabrik:paused", "2026-10-05T10:00:00Z"),
+		`[{"event":"labeled","created_at":"2026-10-06T10:00:00Z","label":{"name":"fabrik:paused"}}]`,
+	}, &hits)
+	c := NewClientWithBaseURL("token", srv.URL)
+	got, err := c.FetchLabelAppliedAt("o", "r", 1, "fabrik:paused")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := time.Date(2026, 10, 6, 10, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if n := atomic.LoadInt32(&hits); n != 2 {
+		t.Errorf("%d requests, want 2", n)
+	}
+}
+
+// Exactly 100 events: the full page forces a second request that returns empty.
+func TestFetchLatestLabelEvent_ExactlyOnePageThenEmpty(t *testing.T) {
+	var hits int32
+	srv := labelEventsServer(t, []string{
+		fullLabelEventsPage("labeled", "fabrik:paused", "2026-10-05T10:00:00Z"),
+	}, &hits)
+	c := NewClientWithBaseURL("token", srv.URL)
+	if _, err := c.FetchLabelAppliedAt("o", "r", 1, "fabrik:paused"); err != nil {
+		t.Fatal(err)
+	}
+	if n := atomic.LoadInt32(&hits); n != 2 {
+		t.Errorf("%d requests, want 2", n)
+	}
+}
+
+// padLabelEventsPage wraps the given comma-separated event objects (n of them)
+// into a JSON page padded with unrelated events to exactly restPageSize.
+func padLabelEventsPage(events string, n int) string {
+	var b strings.Builder
+	b.WriteString("[" + events)
+	for i := n; i < restPageSize; i++ {
+		b.WriteString(`,{"event":"closed","created_at":"2026-01-01T00:00:00Z"}`)
+	}
+	b.WriteString("]")
+	return b.String()
 }

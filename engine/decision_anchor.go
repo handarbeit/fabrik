@@ -92,7 +92,7 @@ func (e *Engine) settleDecisionAnchors(board *gh.ProjectBoard) {
 			}
 			budget--
 			owner, name := itemOwnerRepo(item, e.defaultRepo())
-			at, err := e.labelAppliedAt(item, owner, name, label)
+			at, err := e.labelAppliedAt(item, owner, name, label, readerDecisionAnchor)
 			if err != nil || at.IsZero() {
 				if err != nil {
 					e.logf(item.Number, "decision-anchor", "could not read when %s was applied: %v\n", label, err)

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -392,5 +393,92 @@ func TestAPIUsage_RawClientScannerFlagsViolations(t *testing.T) {
 	}
 	if len(rawClientCalls(`x := e.scopedClientNamed("s").FetchLabels(a)`+"\n// e.client.FetchLabels(a)")) != 0 {
 		t.Fatal("scanner flagged a scoped call or a comment")
+	}
+}
+
+// bareLabelTimeReads lists the lines of src that read a label time on the raw
+// engine client (any `client.`/`readClient.` receiver), skipping comments. The
+// interface declaration has no receiver and is not matched.
+var bareLabelTimeRead = regexp.MustCompile(`(?:client|readClient)\.FetchLabel(?:Applied|Removed)At\(`)
+
+func bareLabelTimeReads(src string) []string {
+	var out []string
+	for _, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "//") {
+			continue
+		}
+		if bareLabelTimeRead.MatchString(line) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// #2670 R3: every label-time read goes through labelTimeClient so the usage
+// accounting names the reader. The per-poll scans call shared helpers that
+// TestAPIUsage_CoveredScansUseNoRawClient cannot see through, so this scans
+// every non-test engine file for the call itself.
+func TestLabelTimeReadsAreScoped(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob: %v (%d files)", err, len(files))
+	}
+	scanned := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanned++
+		if bad := bareLabelTimeReads(string(b)); len(bad) > 0 {
+			t.Errorf("%s reads a label time on the raw client (use labelTimeClient): %v", f, bad)
+		}
+	}
+	if scanned < 50 {
+		t.Fatalf("scanned only %d files; the scan is vacuous", scanned)
+	}
+}
+
+// Non-vacuity: the scanner flags a bare read and accepts a scoped one.
+func TestLabelTimeReadScannerFlagsViolations(t *testing.T) {
+	if len(bareLabelTimeReads("a, err := e.client.FetchLabelAppliedAt(o, r, 1, l)\nb := e.readClient.FetchLabelRemovedAt(o, r, 1, l)")) != 2 {
+		t.Fatal("scanner missed a bare read")
+	}
+	if len(bareLabelTimeReads("a, err := e.labelTimeClient(readerCIWait).FetchLabelAppliedAt(o, r, 1, l)\n// e.client.FetchLabelAppliedAt(x)")) != 0 {
+		t.Fatal("scanner flagged a scoped read or a comment")
+	}
+}
+
+// The label-time helpers' requests land in "label-time:<reader>" scopes, and
+// none are left unattributed.
+func TestLabelTimeReadsAttributedByReader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"event":"labeled","created_at":"2026-10-05T10:00:00Z","label":{"name":"fabrik:paused"}},` +
+			`{"event":"unlabeled","created_at":"2026-10-05T11:00:00Z","label":{"name":"fabrik:paused"}}]`))
+	}))
+	defer srv.Close()
+	eng, rec := usageEngine(t, srv)
+	item := gh.ProjectItem{
+		Number: 1, Repo: "owner/repo", Status: "Implement", Labels: []string{"fabrik:paused"},
+		Comments: []gh.Comment{{ID: "c1", Author: "alice", Body: "go", CreatedAt: time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)}},
+	}
+	eng.resumeAuthorised(item)
+	eng.effectiveAnchor(item, "owner", "repo", "t", "p", time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Hour)
+	if _, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-ci", readerCIWait); err != nil {
+		t.Fatal(err)
+	}
+
+	got := scopeTotals(rec)
+	for _, want := range []string{labelTimeScope(readerResumeAnchor), labelTimeScope(readerCIBackstop), labelTimeScope(readerCIWait)} {
+		if got[want] < 1 {
+			t.Errorf("no requests attributed to %q: %v", want, got)
+		}
+	}
+	if got[gh.UnattributedScope] != 0 {
+		t.Errorf("unattributed requests remain: %v", got)
 	}
 }

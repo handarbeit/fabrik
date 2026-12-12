@@ -80,9 +80,22 @@ type clientCore struct {
 	reqTotal       atomic.Int64
 	reqNotModified atomic.Int64
 
+	// shortPageStopDisabled is the test-only neutralisation seam for the
+	// short-page stop of the label-event read (#2670). See
+	// SetShortPageStopDisabledForTest.
+	shortPageStopDisabled atomic.Bool
+
 	// cond is the opt-in conditional-request cache (#1952); nil (the default)
 	// means no If-None-Match is ever sent. See EnableConditionalRequests.
 	cond *condCache
+
+	// eventsCond is the dedicated label-event page cache (#2670); nil = off.
+	// Guarded by mu. See EnableLabelEventRevalidation.
+	eventsCond *condCache
+
+	// labelEventRevalidationDisabled is the test-only neutralisation seam for
+	// it. See SetLabelEventRevalidationDisabledForTest.
+	labelEventRevalidationDisabled atomic.Bool
 
 	// observer is told every request's final outcome (#2393); see
 	// SetResultObserver. Guarded by mu.
@@ -142,12 +155,16 @@ func (c *Client) SetToken(token string) {
 	changed := c.token != token
 	c.token = token
 	cond := c.cond
+	eventsCond := c.eventsCond
 	c.mu.Unlock()
 	// A cached ETag/body belongs to the identity that fetched it. Drop the
-	// cache on a real credential change rather than rely on GitHub's
-	// Vary: Authorization (#1952).
+	// caches on a real credential change rather than rely on GitHub's
+	// Vary: Authorization (#1952, #2670).
 	if changed && cond != nil {
 		cond.clear()
+	}
+	if changed && eventsCond != nil {
+		eventsCond.clear()
 	}
 }
 
@@ -370,4 +387,11 @@ func (c *Client) FetchInstalledVersion() (string, error) {
 		return "", fmt.Errorf("fetching /meta: %w", err)
 	}
 	return result.InstalledVersion, nil
+}
+
+// SetShortPageStopDisabledForTest restores the pre-#2670 behaviour of the
+// label-event read, which paged until an empty page, so a test can show the
+// short-page stop is what saves the trailing request. Test-only.
+func (c *Client) SetShortPageStopDisabledForTest(disabled bool) {
+	c.shortPageStopDisabled.Store(disabled)
 }
