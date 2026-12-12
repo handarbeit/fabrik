@@ -1,8 +1,10 @@
 package github
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -341,5 +343,62 @@ func TestUsage_NoRecorderChangesNothing(t *testing.T) {
 func TestScopeContext(t *testing.T) {
 	if ScopeFrom(nil) != "" || ScopeFrom(WithScope(nil, "x")) != "x" { //nolint
 		t.Fatal("scope context round trip")
+	}
+}
+
+// R4 (#2670): each per-poll GraphQL query selects rateLimit { cost } and the
+// accounting records the cost instead of "unknown".
+func TestUsage_PerPollQueriesReportGraphQLCost(t *testing.T) {
+	cases := []struct {
+		op   string
+		body string
+		call func(c *Client) error
+	}{
+		{"FetchProjectUpdatedAt", `{"data":{"node":{"updatedAt":"2026-10-05T10:00:00Z"},"rateLimit":{"cost":1}}}`,
+			func(c *Client) error { _, err := c.FetchProjectUpdatedAt("PVT_1"); return err }},
+		{"FetchProjectItemStatus", `{"data":{"node":{"fieldValueByName":{"name":"Plan"}},"rateLimit":{"cost":1}}}`,
+			func(c *Client) error { _, err := c.FetchProjectItemStatus("PVTI_1"); return err }},
+		{"FetchProjectItemStatusBatch", `{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}},"rateLimit":{"cost":1}}}`,
+			func(c *Client) error { _, err := c.FetchProjectItemStatusBatch("PVT_1"); return err }},
+		{"FetchItemDetails", `{"data":{"node":{"number":1,"title":"t"},"rateLimit":{"cost":1}}}`,
+			func(c *Client) error { return c.FetchItemDetails(&ProjectItem{ID: "I_1"}) }},
+		{"fetchProjectBoardOnce", string(loadRecording(t, "fetch_project_board")),
+			func(c *Client) error {
+				_, _, _, err := c.fetchProjectBoardOnce("o", "r", 1, "organization")
+				return err
+			}},
+		{"probeProjectBoardOnce", string(loadRecording(t, "probe_project_board")),
+			func(c *Client) error {
+				_, _, _, _, err := c.probeProjectBoardOnce("o", "r", 1, "organization")
+				return err
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.op, func(t *testing.T) {
+			var sent string
+			c, rec := newUsageClient(t, func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				sent = string(b)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_ = tc.call(c) // the decoded result is not the subject here
+			if !strings.Contains(sent, "rateLimit { cost }") {
+				t.Fatalf("query does not select rateLimit { cost }: %.200s", sent)
+			}
+			e, ok := entryFor(rec.Snapshot(), tc.op, OutcomeOK)
+			if !ok {
+				t.Fatalf("no ok entry for %s: %+v", tc.op, rec.Snapshot().Entries)
+			}
+			var known, unknown int64
+			for _, x := range rec.Snapshot().Entries {
+				if x.Operation == tc.op {
+					known += x.CostKnown
+					unknown += x.CostUnknown
+				}
+			}
+			if known < 1 || unknown != 0 {
+				t.Errorf("%s: cost known=%d unknown=%d (entry %+v)", tc.op, known, unknown, e)
+			}
+		})
 	}
 }

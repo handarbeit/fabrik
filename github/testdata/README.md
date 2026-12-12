@@ -55,6 +55,13 @@ migrated test uses. `provenance` records `operation`, `endpoint`,
 `recorded_at`, `source_repo`, and `scrubbed: true`; `response` is the exact
 byte-for-byte GitHub response (after scrubbing).
 
+`fetch_project_board.json` and `probe_project_board.json` carry a
+hand-added `response.data.rateLimit` (#2670, ADR 2670), flagged by a
+`provenance.synthesized` note: the two queries now select
+`rateLimit { cost }` and the recorded responses predate that. Everything else
+in them is the recorded response; the next `record-fixtures.sh` run replaces
+the synthesized block with the real one.
+
 ### Refreshing
 
 ```
