@@ -4,10 +4,14 @@
     "endpoint": "https://api.github.com/graphql",
     "recorded_at": "2026-08-09T19:05:00Z",
     "source_repo": "handarbeit/fabrik (project #1, read-only, single full page: first=100)",
-    "scrubbed": true
+    "scrubbed": true,
+    "synthesized": "response.data.rateLimit added by hand (#2670): the query now selects rateLimit { cost }; the rest is the recorded response. Re-recording replaces it with the real value."
   },
   "response": {
     "data": {
+      "rateLimit": {
+        "cost": 1
+      },
       "organization": {
         "projectV2": {
           "id": "PVT_kwDOENB0Ac4BW0n_",

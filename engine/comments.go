@@ -220,7 +220,7 @@ func (e *Engine) resumeAuthorised(item gh.ProjectItem) (authorised bool, raw []g
 		return false, raw, 0
 	}
 	owner, repo := itemOwnerRepo(item, e.defaultRepo())
-	pausedAt, err := e.client.FetchLabelAppliedAt(owner, repo, item.Number, pauseLabel)
+	pausedAt, err := e.labelTimeClient(readerResumeAnchor).FetchLabelAppliedAt(owner, repo, item.Number, pauseLabel)
 	if err != nil {
 		e.logf(item.Number, "resume", "pause anchor unavailable (%v) — resuming\n", err)
 		return true, raw, 0

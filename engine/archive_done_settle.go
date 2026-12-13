@@ -139,7 +139,7 @@ func (e *Engine) archiveEligibleAt(owner, repo, repoStr string, item gh.ProjectI
 	}
 	*fetchBudget--
 
-	appliedAt, err := e.client.FetchLabelAppliedAt(owner, repo, item.Number, completeLabel)
+	appliedAt, err := e.labelTimeClient(readerArchiveDone).FetchLabelAppliedAt(owner, repo, item.Number, completeLabel)
 	if err != nil {
 		e.logf(item.Number, "warn", "archive-done: could not fetch %s label timestamp: %v\n", completeLabel, err)
 		return time.Time{}, false

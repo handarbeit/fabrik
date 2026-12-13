@@ -1242,3 +1242,22 @@ func TestItemNeedsWork_CleanupStage_PausedItem(t *testing.T) {
 		t.Error("paused cleanup stage item should not need work")
 	}
 }
+
+// #2670: engine.New turns on label-event page revalidation on its client.
+func TestNew_EnablesLabelEventRevalidation(t *testing.T) {
+	preserveClaudeLogf(t)
+	eng, err := New(Config{Owner: "o", Repo: "r", Token: "tok"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	c, ok := eng.client.(*gh.Client)
+	if !ok {
+		t.Fatalf("engine client is %T, want *github.Client", eng.client)
+	}
+	if !c.LabelEventRevalidationEnabled() {
+		t.Error("label-event revalidation is off on the engine client")
+	}
+	if gh.NewClient("tok").LabelEventRevalidationEnabled() {
+		t.Error("a fresh client (Pruefer's default) must have it off")
+	}
+}

@@ -76,7 +76,7 @@ func TestLabelAppliedAt_CrossPollCaching(t *testing.T) {
 	item := gh.ProjectItem{Number: 61, Repo: "owner/repo"}
 
 	// "Poll 1": cold cache, live fetch.
-	got1, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-review")
+	got1, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-review", readerCIWait)
 	if err != nil {
 		t.Fatalf("labelAppliedAt (poll 1): %v", err)
 	}
@@ -85,7 +85,7 @@ func TestLabelAppliedAt_CrossPollCaching(t *testing.T) {
 	}
 
 	// "Poll 2": warm cache — must not call FetchLabelAppliedAt again.
-	got2, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-review")
+	got2, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-review", readerCIWait)
 	if err != nil {
 		t.Fatalf("labelAppliedAt (poll 2): %v", err)
 	}
@@ -116,7 +116,7 @@ func TestLabelAppliedAt_ColdStartFallback_SelfHeals(t *testing.T) {
 	eng := testEngine(t, client, &mockClaudeInvoker{}) // fresh store — nothing recorded yet
 	item := gh.ProjectItem{Number: 62, Repo: "owner/repo"}
 
-	got, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:auto-merge-enabled")
+	got, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:auto-merge-enabled", readerCIWait)
 	if err != nil {
 		t.Fatalf("labelAppliedAt: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestLabelAppliedAt_ColdStartFallback_SelfHeals(t *testing.T) {
 	}
 
 	// A second read must now be a pure cache hit — no additional live call.
-	if _, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:auto-merge-enabled"); err != nil {
+	if _, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:auto-merge-enabled", readerCIWait); err != nil {
 		t.Fatalf("labelAppliedAt (second read): %v", err)
 	}
 	client.mu.Lock()
@@ -205,7 +205,7 @@ func TestLabelAppliedAt_AppliedRemovedReapplied_ReadsLatest(t *testing.T) {
 
 	// The read path every gate consults must return the latest application,
 	// not the first — this is the "most recent application" contract itself.
-	got, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-ci")
+	got, err := eng.labelAppliedAt(item, "owner", "repo", "fabrik:awaiting-ci", readerCIWait)
 	if err != nil {
 		t.Fatalf("labelAppliedAt: %v", err)
 	}

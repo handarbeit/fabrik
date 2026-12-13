@@ -241,7 +241,7 @@ func (e *Engine) settleAwaitingCIScan(ctx context.Context, board *gh.ProjectBoar
 		// back to the label anchor and still escalates. The timeout value, the
 		// #1408 deferral and the escalation message are unchanged.
 		owner, repoName := itemOwnerRepo(item, e.defaultRepo())
-		if appliedAt, err := e.labelAppliedAt(item, owner, repoName, "fabrik:awaiting-ci"); err != nil {
+		if appliedAt, err := e.labelAppliedAt(item, owner, repoName, "fabrik:awaiting-ci", readerCIBackstop); err != nil {
 			e.logf(item.Number, "awaiting-ci-settle", "could not fetch awaiting-ci label timestamp for CIBackstopTimeout backstop: %v\n", err)
 		} else if !appliedAt.IsZero() && time.Since(appliedAt) < e.ciBackstopTimeout() {
 			// #2532: not yet; wake a poll at the deadline instead of waiting for a

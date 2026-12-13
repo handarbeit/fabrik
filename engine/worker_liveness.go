@@ -367,7 +367,7 @@ func (e *Engine) runStartupCleanup() {
 	if legacy := e.legacyLockLabel(); legacy != "" {
 		var swept int
 		e.forEachStaleUnworkedItem(legacy, func(snap itemstate.Snapshot, owner, repoName string, number int) {
-			applied, err := e.client.FetchLabelAppliedAt(owner, repoName, number, legacy)
+			applied, err := e.labelTimeClient(readerWorkerLiveness).FetchLabelAppliedAt(owner, repoName, number, legacy)
 			if err != nil {
 				e.logf(number, "startup", "legacy operator lock label %q: could not read its age (%v) — leaving it; remove it by hand if no other instance holds it\n", legacy, err)
 				return

@@ -354,3 +354,34 @@ func joinTop(rows []usageRow) string {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// Label-time reads (#2670, ADR 2670). Every FetchLabelAppliedAt /
+// FetchLabelRemovedAt goes through labelTimeClient, which stamps the usage scope
+// "label-time:<reader>", naming the decision that spends the read. The
+// per-poll scans that make these reads take no ctx and call shared helpers
+// (labelAppliedAt, effectiveAnchor, resumeAuthorised), so the scope follows the
+// reader rather than the scan. TestLabelTimeReadsAreScoped forbids a bare
+// e.client label-time read.
+const (
+	readerResumeAnchor   = "resume-anchor"   // resumeAuthorised, ADR 1813
+	readerCIBackstop     = "ci-backstop"     // CI backstop and resume anchor, ADR 2059
+	readerCIWait         = "ci-wait"         // CIWaitTimeout dwells
+	readerMergeGate      = "merge-gate"      // merge-queue stall, convergence budget
+	readerReviewWait     = "review-wait"     // review wait and bot re-prompt anchors
+	readerDecisionAnchor = "decision-anchor" // ADR 2120
+	readerArchiveDone    = "archive-done"    // archive eligibility
+	readerClaudeLimit    = "claude-limit"    // usage-limit label seed
+	readerLockOrphan     = "lock-orphan"     // ADR 2550
+	readerLabelRepair    = "label-repair"    // ADR 2551
+	readerCleanStop      = "clean-stop"      // ADR 2486
+	readerWorkerLiveness = "worker-liveness" // legacy lock labels at startup
+)
+
+// labelTimeScope is the usage scope of a label-time read by reader.
+func labelTimeScope(reader string) string { return "label-time:" + reader }
+
+// labelTimeClient returns the engine client attributed to reader's label-time
+// scope. A client that cannot attribute (a fake, the sim) is returned unchanged.
+func (e *Engine) labelTimeClient(reader string) GitHubClient {
+	return e.scopedClientNamed(labelTimeScope(reader))
+}

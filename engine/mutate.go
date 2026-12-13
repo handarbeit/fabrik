@@ -237,17 +237,18 @@ func (e *Engine) clearLabelAppliedAtNow(item gh.ProjectItem, label string) {
 // label was most recently (re-)applied by a different engine instance — it
 // falls through to e.client.FetchLabelAppliedAt unchanged and self-heals the
 // cache with the result, so subsequent calls in this process become free.
+// reader names the decision that spends a live read (labelTimeScope, #2670).
 // Same (time.Time, error) signature and fail-open contract as
 // FetchLabelAppliedAt itself: a zero time or non-nil error must leave every
 // caller inert, exactly as before this cache existed.
-func (e *Engine) labelAppliedAt(item gh.ProjectItem, owner, repo, label string) (time.Time, error) {
+func (e *Engine) labelAppliedAt(item gh.ProjectItem, owner, repo, label, reader string) (time.Time, error) {
 	repoStr := owner + "/" + repo
 	if snap, err := e.store.Get(repoStr, item.Number); err == nil {
 		if at := snap.LabelAppliedAt(label); !at.IsZero() {
 			return at, nil
 		}
 	}
-	at, err := e.client.FetchLabelAppliedAt(owner, repo, item.Number, label)
+	at, err := e.labelTimeClient(reader).FetchLabelAppliedAt(owner, repo, item.Number, label)
 	if err != nil {
 		return time.Time{}, err
 	}

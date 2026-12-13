@@ -198,13 +198,13 @@ func (e *Engine) evaluateCleanStopCandidate(cand *cleanStopCandidate) (done bool
 		name string
 	}{
 		// live-read-audited: label event times are the durable ordering evidence; a failed read is doubt
-		{&ev.PausedLabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelAppliedAt, "fabrik:paused"},
+		{&ev.PausedLabeledAt, e.labelTimeClient(readerCleanStop).FetchLabelAppliedAt, "fabrik:paused"},
 		// live-read-audited: as above
-		{&ev.PausedUnlabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelRemovedAt, "fabrik:paused"},
+		{&ev.PausedUnlabeledAt, e.labelTimeClient(readerCleanStop).FetchLabelRemovedAt, "fabrik:paused"},
 		// live-read-audited: as above
-		{&ev.AwaitingLabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelAppliedAt, "fabrik:awaiting-input"},
+		{&ev.AwaitingLabeledAt, e.labelTimeClient(readerCleanStop).FetchLabelAppliedAt, "fabrik:awaiting-input"},
 		// live-read-audited: as above
-		{&ev.AwaitingUnlabeledAt, e.scopedClientNamed("resumeCleanStopPauses").FetchLabelRemovedAt, "fabrik:awaiting-input"},
+		{&ev.AwaitingUnlabeledAt, e.labelTimeClient(readerCleanStop).FetchLabelRemovedAt, "fabrik:awaiting-input"},
 	}
 	for _, r := range reads {
 		at, err := r.fn(owner, repo, item.Number, r.name)

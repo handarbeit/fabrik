@@ -199,6 +199,16 @@ func (c *Client) FetchLabelRemovedAt(owner, repo string, issueNumber int, labelN
 	return c.fetchLatestLabelEvent(owner, repo, issueNumber, labelName, "unlabeled")
 }
 
+// labelEventPage is one page of GET .../issues/{n}/events. It is a named type
+// because the conditional cache stores and asserts decoded values by type.
+type labelEventPage []struct {
+	Event     string `json:"event"`
+	CreatedAt string `json:"created_at"`
+	Label     *struct {
+		Name string `json:"name"`
+	} `json:"label"`
+}
+
 // fetchLatestLabelEvent pages the issue events API and returns the newest
 // created_at of an event of the given kind ("labeled" or "unlabeled") for
 // labelName, or the zero time when there is none.
@@ -207,19 +217,17 @@ func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labe
 	for page := 1; page <= restMaxPages; page++ {
 		apiURL := fmt.Sprintf("%s/repos/%s/%s/issues/%d/events?per_page=%d&page=%d",
 			c.baseURL, owner, repo, issueNumber, restPageSize, page)
-		var events []struct {
-			Event     string `json:"event"`
-			CreatedAt string `json:"created_at"`
-			Label     *struct {
-				Name string `json:"name"`
-			} `json:"label"`
-		}
-		if err := c.restGetJSON(apiURL, &events); err != nil {
+		var events labelEventPage
+		if err := condGetJSONIn(c, c.labelEventCache(), apiURL, &events); err != nil {
 			return time.Time{}, fmt.Errorf("fetching issue events for #%d: %w", issueNumber, err)
 		}
 		if len(events) == 0 {
 			break
 		}
+		// Stop on a short page (#2670): a page under restPageSize is the last
+		// one, so the trailing empty-page request is pure cost. A full page
+		// still triggers another request.
+		shortPage := len(events) < restPageSize && !c.shortPageStopDisabled.Load()
 		for _, ev := range events {
 			if ev.Event != kind || ev.Label == nil || ev.Label.Name != labelName {
 				continue
@@ -231,6 +239,9 @@ func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labe
 			if t.After(latest) {
 				latest = t
 			}
+		}
+		if shortPage {
+			break
 		}
 	}
 	return latest, nil

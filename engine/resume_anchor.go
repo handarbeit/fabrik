@@ -42,7 +42,7 @@ func (e *Engine) effectiveAnchor(item gh.ProjectItem, owner, repoName, logTag, p
 			return memo
 		}
 	}
-	resumedAt, err := e.client.FetchLabelRemovedAt(owner, repoName, item.Number, ciBackstopResumeLabel)
+	resumedAt, err := e.labelTimeClient(readerCIBackstop).FetchLabelRemovedAt(owner, repoName, item.Number, ciBackstopResumeLabel)
 	if err != nil {
 		e.logf(item.Number, logTag, "could not read %s removal time for %s (using the label anchor): %v\n", ciBackstopResumeLabel, purpose, err)
 		return appliedAt
