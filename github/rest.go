@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // ErrNotFound is returned by REST methods when the server responds with 404.
@@ -91,6 +92,44 @@ func isDiffTooLarge(body []byte) bool {
 		}
 	}
 	return false
+}
+
+// ErrEventHistoryTooLarge is returned by REST methods when the server responds
+// with 422 and a JSON body whose message states the issue has more than 10,000
+// events, so its complete event history cannot be returned by the events
+// endpoint (#2677, ADR 2677). It is a size verdict, not a transient failure. The
+// error also matches ErrUnprocessableEntity, so existing 422 callers are
+// unaffected; every other 422 matches only ErrUnprocessableEntity.
+var ErrEventHistoryTooLarge = errors.New("issue event history too large")
+
+// eventHistoryTooLargeError carries the unchanged generic 422 message while
+// matching both ErrEventHistoryTooLarge and ErrUnprocessableEntity.
+type eventHistoryTooLargeError struct{ msg string }
+
+func (e *eventHistoryTooLargeError) Error() string { return e.msg }
+func (e *eventHistoryTooLargeError) Is(target error) bool {
+	return target == ErrEventHistoryTooLarge || target == ErrUnprocessableEntity
+}
+
+// eventHistoryTooLargePhrase is the condition GitHub names in the refusal
+// ("This issue has more than 10,000 events. Its complete event history cannot be
+// returned by this endpoint."). No structured discriminator (errors[].code) is
+// known, so the status (422, established by the caller) plus this phrase in the
+// JSON message is the classification (ADR 2677).
+const eventHistoryTooLargePhrase = "more than 10,000 events"
+
+// isEventHistoryTooLarge reports whether a 422 response body is GitHub's
+// event-history-too-large refusal: a JSON object whose "message" contains the
+// phrase, case-insensitively. A non-JSON body, a missing message or any other
+// message returns false.
+func isEventHistoryTooLarge(body []byte) bool {
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(parsed.Message), eventHistoryTooLargePhrase)
 }
 
 // authErrorHint returns an actionable hint string for 401/403 HTTP errors and
@@ -222,6 +261,10 @@ func (c *Client) doWithHeadersInner(method, url, accept string, extra http.Heade
 				return resp, respBody, fmt.Errorf("GitHub API returned 406: %s: %w", string(respBody), ErrDiffTooLarge)
 			}
 		case 422:
+			msg := fmt.Sprintf("GitHub API returned 422: %s: %v", string(respBody), ErrUnprocessableEntity)
+			if isEventHistoryTooLarge(respBody) {
+				return resp, respBody, &eventHistoryTooLargeError{msg: msg}
+			}
 			return resp, respBody, fmt.Errorf("GitHub API returned 422: %s: %w", string(respBody), ErrUnprocessableEntity)
 		}
 		return resp, respBody, apiStatusError(resp.StatusCode, resp.Header, respBody)
