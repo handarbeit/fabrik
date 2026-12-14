@@ -1887,3 +1887,13 @@ The daemon's per-endpoint request accounting (`github.UsageRecorder`, the `api_u
 templates, operation names or GraphQL cost, and `fabrik_health` carries no `api_usage`. Poll and
 wake counters are engine-side and do work in the sim. Attribution is tested in
 `engine/api_usage_test.go` with a real `*gh.Client` over `httptest`.
+
+## Event-history-too-large refusal and `closed_at` (#2677)
+
+The sim keeps no event log, so GitHub's 422 for an issue with more than 10,000 events is a
+fixture: `SeedEventHistoryTooLarge` makes `FetchLabelAppliedAt` fail with an error matching
+`gh.ErrEventHistoryTooLarge` (and `ErrUnprocessableEntity`), without any wire body. The
+classification from the real 422 status and message is covered at the `github/` layer
+(`github/event_history_test.go`). `closedAt` is set when the sim closes an issue (`CloseIssue`,
+seeded closed state, a merged PR's auto-close) and by `SeedClosedAt`; `FetchIssue` reports it
+only while the issue is closed.

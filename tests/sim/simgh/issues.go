@@ -66,6 +66,7 @@ func (s *Sim) CloseIssue(owner, repo string, issueNumber int) error {
 			return nil
 		}
 		iss.state = "CLOSED"
+		iss.closedAt = s.now()
 		iss.updatedAt = s.now()
 		return nil
 	}
@@ -181,11 +182,15 @@ func (s *Sim) FetchIssue(owner, repo string, issueNumber int) (*gh.IssueData, er
 	if iss.state == "CLOSED" {
 		state = "closed"
 	}
-	return &gh.IssueData{
+	data := &gh.IssueData{
 		Number:   iss.number,
 		Title:    iss.title,
 		State:    state,
 		Labels:   cloneStrings(iss.labels),
 		Comments: len(iss.comments),
-	}, nil
+	}
+	if iss.state == "CLOSED" {
+		data.ClosedAt = iss.closedAt
+	}
+	return data, nil
 }
