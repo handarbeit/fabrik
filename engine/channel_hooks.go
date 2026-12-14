@@ -263,6 +263,7 @@ func (e *Engine) noteGateHold(item gh.ProjectItem, gate, reason string, ids []st
 func (e *Engine) noteGateHoldFact(item gh.ProjectItem, gate, reason string, ids []string, noConflict bool) {
 	repo := itemOwnerRepoString(item, e.defaultRepo())
 	now := e.now()
+	e.noteAction() // a gate decision (#2674): the poll that made it did work
 	if snap, ok := e.store.Peek(repo, item.Number); ok {
 		// A hold the gate has not re-confirmed within its lapse ended; this call
 		// starts a new one rather than inheriting the old Since.
@@ -289,6 +290,7 @@ func (e *Engine) noteGateHoldFact(item gh.ProjectItem, gate, reason string, ids 
 // noteGateClear records that gate is no longer holding item.
 func (e *Engine) noteGateClear(item gh.ProjectItem, gate string) {
 	repo := itemOwnerRepoString(item, e.defaultRepo())
+	e.noteAction()
 	e.store.Apply(itemstate.GateHoldCleared{Repo: repo, Number: item.Number, Gate: gate})
 	ce := e.channelEvents()
 	if ce == nil {

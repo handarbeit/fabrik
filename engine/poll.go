@@ -703,11 +703,13 @@ func (e *Engine) Run() error {
 				case <-ticker.C:
 				default:
 				}
-				e.noteWakeReceived(false)
+				wakeReasons := e.noteWakeReceived(false)
+				actionsBefore := e.actionSeq.Load()
 				e.logf(0, "poll", "wake requested — polling immediately\n")
 				if err := doPollCycle(); err != nil {
 					e.logf(0, "warn", "poll error: %v\n", err)
 				}
+				e.noteWakePollOutcome(wakeReasons, e.actionSeq.Load() != actionsBefore)
 			}
 		} else {
 			select {
@@ -966,9 +968,14 @@ func (e *Engine) RegisterObservers() (unregister func()) {
 	// reconcile-side mutations (Status/Labels/Comments/LinkedPR). Register once
 	// on the shared store — no cacheImpl registration needed or allowed.
 	if e.wakeCh != nil {
-		wakeObs := newWakeChObserver(e.wakeCh, e.noteWakeRequested)
+		wakeObs := newWakeChObserverWithPolicy(e.wakeCh, e.wakePolicy())
 		unsubs = append(unsubs, e.store.Subscribe(wakeObs))
 	}
+
+	// actionSeq counts the engine's own actions so a wake-started poll that did
+	// none is counted as idle (#2674). Registered whether or not a wake channel
+	// exists: it reads Changes only.
+	unsubs = append(unsubs, e.store.Subscribe(newActionSeqObserver(&e.actionSeq)))
 
 	// mayNeedWorkObserver populates e.mayNeedWork when items change. Register
 	// once on the shared store; all mutation types flow through it post-unification.

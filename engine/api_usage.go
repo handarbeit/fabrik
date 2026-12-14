@@ -135,6 +135,10 @@ const (
 	countWakeReq      = "wake-requested:"
 	countWakeDropped  = "wake-dropped"
 	countWakeReasonOf = "wake-poll:"
+	// #2674: a wake-started poll that made no engine action, per reason; and a
+	// wake that a reduction chose not to send, as "<disposition>/<kind>".
+	countWakeIdleOf     = "wake-poll-idle:"
+	countWakeSuppressed = "wake-suppressed:"
 )
 
 // rollingCounts is a small rolling-hour counter keyed by string, in
@@ -246,7 +250,10 @@ func (e *Engine) noteWakeRequested(reason string) {
 
 // noteWakeReceived is called at the poll loop's wake receive site. dropped is
 // true when the ADR 1716 backoff gate discarded the wake instead of polling.
-func (e *Engine) noteWakeReceived(dropped bool) {
+//
+// It returns the reasons credited to the poll (nil when the wake was dropped),
+// so the caller can attribute the poll's outcome with noteWakePollOutcome.
+func (e *Engine) noteWakeReceived(dropped bool) []string {
 	reasons := e.usage.wakes.drain()
 	if len(reasons) == 0 {
 		reasons = []string{wakeReasonExternal}
@@ -254,27 +261,35 @@ func (e *Engine) noteWakeReceived(dropped bool) {
 	now := e.now()
 	if dropped {
 		e.usage.counts.add(now, countWakeDropped)
-		return
+		return nil
 	}
 	e.usage.counts.add(now, countPollWake)
 	for _, r := range reasons {
 		e.usage.counts.add(now, countWakeReasonOf+r)
 	}
+	return reasons
+}
+
+// noteWakePollOutcome records, for a wake-started poll, whether the engine did
+// any work during it (#2674). A poll that did none is idle for every reason
+// that started it; a productive poll adds nothing.
+func (e *Engine) noteWakePollOutcome(reasons []string, didWork bool) {
+	if didWork {
+		return
+	}
+	now := e.now()
+	for _, r := range reasons {
+		e.usage.counts.add(now, countWakeIdleOf+r)
+	}
+}
+
+// noteWakeSuppressed counts a wake a reduction did not send (#2674).
+func (e *Engine) noteWakeSuppressed(d wakeDisposition, kind string) {
+	e.usage.counts.add(e.now(), countWakeSuppressed+d.String()+"/"+kind)
 }
 
 // notePoll counts one poll (poll() entry).
 func (e *Engine) notePoll() { e.usage.counts.add(e.now(), countPoll) }
-
-// storeWakeReason names the wake a Store change causes.
-func storeWakeReasonFor(origin string) string {
-	switch origin {
-	case "webhook":
-		return wakeReasonStoreWebhook
-	case "engine":
-		return wakeReasonStoreEngine
-	}
-	return wakeReasonStoreOther
-}
 
 // ---------------------------------------------------------------------------
 // Hourly [api-usage] line (R4)
@@ -342,7 +357,53 @@ func (e *Engine) apiUsageLogLine() string {
 	b.WriteString(", wakes dropped ")
 	b.WriteString(itoa(h.wakesDropped))
 	b.WriteString(")")
+	if seg := wakeSegment(h); seg != "" {
+		b.WriteString(" wakes[")
+		b.WriteString(seg)
+		b.WriteString("]")
+	}
 	return b.String()
+}
+
+// wakeSegment renders the per-reason wake figures of the [api-usage] line
+// (#2674): requested wakes and the polls they started, idle polls, and wakes a
+// reduction suppressed. Each group lists its top reasons by count.
+func wakeSegment(h usageSummary) string {
+	groups := []struct {
+		label string
+		m     map[string]int64
+	}{
+		{"requested", h.wakesReq},
+		{"polls", h.wakePolls},
+		{"idle", h.wakeIdle},
+		{"suppressed", h.wakeSuppressed},
+	}
+	var parts []string
+	for _, g := range groups {
+		if len(g.m) == 0 {
+			continue
+		}
+		parts = append(parts, g.label+" "+joinTop(countRows(g.m, apiUsageTopN)))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// countRows orders m by count (then key) and keeps the first n.
+func countRows(m map[string]int64, n int) []usageRow {
+	rows := make([]usageRow, 0, len(m))
+	for k, v := range m {
+		rows = append(rows, usageRow{key: k, requests: v})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].requests != rows[j].requests {
+			return rows[i].requests > rows[j].requests
+		}
+		return rows[i].key < rows[j].key
+	})
+	if n > 0 && len(rows) > n {
+		rows = rows[:n]
+	}
+	return rows
 }
 
 func joinTop(rows []usageRow) string {
