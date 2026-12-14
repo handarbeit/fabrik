@@ -345,6 +345,11 @@ type Engine struct {
 	// completeLabelSkipOff restores the unconditional completion-label add of the
 	// CI gate clear (#2530); test seam SetCompleteLabelSkipDisabledForTest.
 	completeLabelSkipOff atomic.Bool
+	// archive is the Done-item archive scan's memo and not-found backoff (#2673,
+	// ADR 2673); archiveBackoffOff and archiveMemoOff are its test seams.
+	archive           archiveState
+	archiveBackoffOff atomic.Bool
+	archiveMemoOff    atomic.Bool
 
 	// rebaseLabelPendingClearOff restores the merge gate leaving fabrik:rebase-needed
 	// in place while CI is pending on a conflict-free head (#2613); test seam

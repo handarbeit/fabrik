@@ -1,6 +1,10 @@
 package engine
 
 import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,6 +199,9 @@ func TestSettleArchiveDoneItems_ZeroTimeAppliedAt_SkipsWithoutCaching(t *testing
 	client := &mockGitHubClient{}
 	eng := testEngineWithStages(t, client, closedAdvanceStages())
 	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60 // githubRecheckInterval = 10m
+	clk := &fakeClock{t: time.Now()}
+	eng.SetClock(clk)
 	client.fetchLabelAppliedAtFn = func(owner, repo string, issueNumber int, labelName string) (time.Time, error) {
 		return time.Time{}, nil // fail-open "not found yet" contract
 	}
@@ -219,10 +226,269 @@ func TestSettleArchiveDoneItems_ZeroTimeAppliedAt_SkipsWithoutCaching(t *testing
 		}
 	}
 
-	// Retries next poll: a second call should attempt FetchLabelAppliedAt again.
+	// Backs off (#2673): further polls inside the interval make no read.
+	for i := 0; i < 5; i++ {
+		clk.t = clk.t.Add(time.Minute)
+		eng.settleArchiveDoneItems(board)
+	}
+	if len(client.fetchLabelAppliedAtCalls) != 1 {
+		t.Errorf("expected no re-read inside the backoff, got %d calls", len(client.fetchLabelAppliedAtCalls))
+	}
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Errorf("unknown time must never archive, got %d archive calls", len(client.archiveProjectItemCalls))
+	}
+}
+
+func archiveTestBoard(numbers ...int) *gh.ProjectBoard {
+	board := &gh.ProjectBoard{ProjectID: "PVT_1"}
+	for _, n := range numbers {
+		board.Items = append(board.Items, gh.ProjectItem{
+			Number: n, ItemID: fmt.Sprintf("PVTI_%d", n), Repo: "owner/repo",
+			Status: "Done", Labels: []string{"stage:Done:complete"},
+		})
+	}
+	return board
+}
+
+func archiveLogCapture(eng *Engine) func() []string {
+	var mu sync.Mutex
+	var lines []string
+	eng.SetLogSinkForTest(func(_ int, _, msg string) { mu.Lock(); lines = append(lines, msg); mu.Unlock() })
+	return func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), lines...) }
+}
+
+func countContaining(lines []string, sub string) int {
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, sub) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestArchiveScan_NotFoundBacksOffDoublesAndLogsOncePerEpisode(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60 // base 10m
+	clk := &fakeClock{t: time.Now()}
+	eng.SetClock(clk)
+	lines := archiveLogCapture(eng)
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) { return time.Time{}, nil }
+	board := archiveTestBoard(30)
+
+	for i := 0; i < 5; i++ { // every poll within 10m
+		eng.settleArchiveDoneItems(board)
+		clk.t = clk.t.Add(time.Minute)
+	}
+	if got := len(client.fetchLabelAppliedAtCalls); got != 1 {
+		t.Fatalf("reads inside the first interval = %d, want 1", got)
+	}
+
+	clk.t = clk.t.Add(6 * time.Minute) // past 10m
 	eng.settleArchiveDoneItems(board)
-	if len(client.fetchLabelAppliedAtCalls) != 2 {
-		t.Errorf("expected FetchLabelAppliedAt to be retried on the next poll, got %d calls", len(client.fetchLabelAppliedAtCalls))
+	if got := len(client.fetchLabelAppliedAtCalls); got != 2 {
+		t.Fatalf("reads after the first interval = %d, want 2", got)
+	}
+	// Interval doubled to 20m: 15m later is still backed off, 21m later is not.
+	clk.t = clk.t.Add(15 * time.Minute)
+	eng.settleArchiveDoneItems(board)
+	if got := len(client.fetchLabelAppliedAtCalls); got != 2 {
+		t.Fatalf("read inside the doubled interval: %d calls, want 2", got)
+	}
+	clk.t = clk.t.Add(6 * time.Minute)
+	eng.settleArchiveDoneItems(board)
+	if got := len(client.fetchLabelAppliedAtCalls); got != 3 {
+		t.Fatalf("reads after the doubled interval = %d, want 3", got)
+	}
+	if n := countContaining(lines(), "label time not found"); n != 1 {
+		t.Errorf("episode log lines = %d, want exactly 1", n)
+	}
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Errorf("unknown time archived an item")
+	}
+
+	// The cap holds: many misses never exceed archiveNotFoundBackoffCap.
+	for i := 0; i < 20; i++ {
+		eng.archive.recordMiss("x", clk.t, 10*time.Minute)
+	}
+	if _, d := eng.archive.recordMiss("x", clk.t, 10*time.Minute); d != archiveNotFoundBackoffCap {
+		t.Errorf("interval = %s, want cap %s", d, archiveNotFoundBackoffCap)
+	}
+}
+
+func TestArchiveScan_NeutralisedBackoffRereadsEveryPoll(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	defer eng.SetArchiveNotFoundBackoffDisabledForTest()()
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) { return time.Time{}, nil }
+	board := archiveTestBoard(31)
+	for i := 0; i < 4; i++ {
+		eng.settleArchiveDoneItems(board)
+	}
+	if got := len(client.fetchLabelAppliedAtCalls); got != 4 {
+		t.Fatalf("with the backoff neutralised the item is read every poll: got %d calls, want 4", got)
+	}
+}
+
+func TestArchiveScan_FoundAfterMissesCachesEndsEpisodeAndArchivesPastGrace(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	clk := &fakeClock{t: time.Now()}
+	eng.SetClock(clk)
+	lines := archiveLogCapture(eng)
+	found := false
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) {
+		if !found {
+			return time.Time{}, nil
+		}
+		return time.Now().Add(-1 * time.Hour), nil // within grace
+	}
+	board := archiveTestBoard(32)
+
+	eng.settleArchiveDoneItems(board)
+	found = true
+	clk.t = clk.t.Add(11 * time.Minute)
+	eng.settleArchiveDoneItems(board) // read again, found, cached
+	for i := 0; i < 3; i++ {
+		clk.t = clk.t.Add(time.Minute)
+		eng.settleArchiveDoneItems(board)
+	}
+	if got := len(client.fetchLabelAppliedAtCalls); got != 2 {
+		t.Fatalf("reads = %d, want 2 (one miss, one hit, then cached)", got)
+	}
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Errorf("archived within the grace period")
+	}
+	if n := countContaining(lines(), "label time found"); n != 1 {
+		t.Errorf("end-of-episode lines = %d, want 1", n)
+	}
+	snap, _ := eng.store.Get("owner/repo", 32)
+	if snap.CooldownAt(archiveEligibleAtCooldownReason).IsZero() {
+		t.Errorf("found time was not cached in the Store")
+	}
+}
+
+func TestArchiveScan_FoundTimeSurvivesStoreEviction(t *testing.T) {
+	run := func(t *testing.T, neutralise bool) int {
+		client := &mockGitHubClient{}
+		eng := testEngineWithStages(t, client, closedAdvanceStages())
+		eng.cfg.ArchiveAfter = 24 * time.Hour
+		if neutralise {
+			defer eng.SetArchiveEligibleMemoDisabledForTest()()
+		}
+		client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) {
+			return time.Now().Add(-1 * time.Hour), nil
+		}
+		board := archiveTestBoard(33)
+		eng.settleArchiveDoneItems(board)
+		eng.store.Remove("owner/repo", 33) // simulates a Store eviction between polls
+		eng.settleArchiveDoneItems(board)
+		return len(client.fetchLabelAppliedAtCalls)
+	}
+	if got := run(t, false); got != 1 {
+		t.Errorf("with the memo: %d reads, want 1", got)
+	}
+	if got := run(t, true); got != 2 {
+		t.Errorf("memo neutralised: %d reads, want 2 (non-vacuity)", got)
+	}
+}
+
+func TestArchiveScan_ErrorHoldsForRecheckIntervalWithoutEpisodeLine(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	clk := &fakeClock{t: time.Now()}
+	eng.SetClock(clk)
+	lines := archiveLogCapture(eng)
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) {
+		return time.Time{}, errors.New("boom")
+	}
+	board := archiveTestBoard(34)
+	for i := 0; i < 4; i++ {
+		eng.settleArchiveDoneItems(board)
+		clk.t = clk.t.Add(time.Minute)
+	}
+	if got := len(client.fetchLabelAppliedAtCalls); got != 1 {
+		t.Errorf("reads during the error hold = %d, want 1", got)
+	}
+	if n := countContaining(lines(), "label time not found"); n != 0 {
+		t.Errorf("an error logged an episode line")
+	}
+	clk.t = clk.t.Add(11 * time.Minute)
+	eng.settleArchiveDoneItems(board)
+	if got := len(client.fetchLabelAppliedAtCalls); got != 2 {
+		t.Errorf("reads after the hold = %d, want 2", got)
+	}
+}
+
+func TestArchiveScan_BackedOffItemsDoNotConsumeTheBudget(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	clk := &fakeClock{t: time.Now()}
+	eng.SetClock(clk)
+	orig := maxArchiveLabelFetchesPerPoll
+	maxArchiveLabelFetchesPerPoll = 2
+	t.Cleanup(func() { maxArchiveLabelFetchesPerPoll = orig })
+	client.fetchLabelAppliedAtFn = func(_ string, _ string, n int, _ string) (time.Time, error) {
+		if n < 42 {
+			return time.Time{}, nil // 40, 41 never resolve
+		}
+		return time.Now().Add(-1 * time.Hour), nil
+	}
+	board := archiveTestBoard(40, 41, 42)
+
+	eng.settleArchiveDoneItems(board) // budget spent on 40 and 41; 42 deferred
+	if got := len(client.fetchLabelAppliedAtCalls); got != 2 {
+		t.Fatalf("first poll reads = %d, want 2", got)
+	}
+	clk.t = clk.t.Add(time.Minute)
+	eng.settleArchiveDoneItems(board) // 40, 41 backed off, 42 reached
+	if got := len(client.fetchLabelAppliedAtCalls); got != 3 {
+		t.Fatalf("second poll reads = %d, want 3 (item 42 reached)", got)
+	}
+}
+
+func TestArchiveScan_PruneEndsEpisodeWhenItemLeavesDone(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) { return time.Time{}, nil }
+	eng.settleArchiveDoneItems(archiveTestBoard(50))
+	eng.settleArchiveDoneItems(archiveTestBoard()) // 50 gone from Done
+	eng.archive.mu.Lock()
+	n := len(eng.archive.miss) + len(eng.archive.eligible)
+	eng.archive.mu.Unlock()
+	if n != 0 {
+		t.Errorf("state kept for an item that left Done: %d entries", n)
+	}
+}
+
+func TestArchiveScan_SummaryLineOnlyWhenSomethingWasRead(t *testing.T) {
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	lines := archiveLogCapture(eng)
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) {
+		return time.Now().Add(-1 * time.Hour), nil
+	}
+	board := archiveTestBoard(60)
+	eng.settleArchiveDoneItems(board)
+	if n := countContaining(lines(), "archive-done scan:"); n != 1 {
+		t.Fatalf("first poll summary lines = %d, want 1", n)
+	}
+	eng.settleArchiveDoneItems(board)
+	if n := countContaining(lines(), "archive-done scan:"); n != 1 {
+		t.Errorf("steady-state poll logged a summary line (total %d)", n)
 	}
 }
 
