@@ -90,7 +90,7 @@ The fallback applies only to an item that is closed, in the Done column and carr
 ### Edge Cases
 
 - The label-time read succeeds for an item with a large but readable history: the real label time is used, never the fallback.
-- The close time is later than the label time in reality (reopened and re-closed): the fallback anchors on the current close time, which can only delay archiving relative to a true label time, never hasten it.
+- The close time is later than the label time in reality (reopened and re-closed): the fallback anchors on the current close time, which is later than the first close and so delays archiving. This is the only case where the anchor moves later; in the normal flow the close precedes the label (the cleanup stage applies `stage:<Done>:complete` after the item reaches Done), so the fallback can archive earlier than a label-anchored scan by the close-to-label gap (ADR 2677 decision 6).
 - The close time is not already held by the board or Store: at most one extra read per item, and none for items that never hit the refusal.
 - The same item is evaluated on many polls: the fallback log line appears once per item, and the existing backoff and memo (#2673) continue to prevent repeated reads.
 
@@ -124,7 +124,7 @@ The fallback applies only to an item that is closed, in the Done column and carr
 ## Assumptions
 
 - GitHub's refusal for this case is a 422 whose message states the issue has more than 10,000 events; Research will confirm the exact status and body shape and whether a more structured discriminator than the message exists.
-- Using the close time rather than the label time is acceptable for these items: for a closed Done item the two are typically within moments of each other, and any difference only delays archiving.
+- Using the close time rather than the label time is acceptable for these items: for a closed Done item the close normally precedes the label by seconds to minutes (longer after a delayed cleanup or a human move to Done), so the fallback can archive earlier than a label-anchored scan by that gap. This is accepted: the grace period is a courtesy window, not a safety bound, and the alternative is an item that never archives (ADR 2677 decision 6).
 - The board or Store usually already holds the close time for a closed item, so the extra-read allowance is rarely, if ever, used.
 - The fallback is evaluated lazily, only after the label-time read has actually returned the refusal, so ordinary items pay nothing.
 
