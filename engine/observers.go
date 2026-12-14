@@ -54,19 +54,44 @@ const cycleSetFlags = wakeChFlags &^ itemstate.WorkerLifecycleChanged
 //
 // onWake, when non-nil, is told the wake reason before each send (#2664): the
 // channel carries none, so the engine's wake accounting needs it from here.
+// OriginOther changes are attributed to their mutation kind (#2674). This
+// constructor applies no reductions; production wiring uses
+// newWakeChObserverWithPolicy.
 func newWakeChObserver(wakeCh chan struct{}, onWake func(reason string)) itemstate.Observer {
+	return newWakeChObserverWithPolicy(wakeCh, wakePolicy{onWake: onWake})
+}
+
+// newWakeChObserverWithPolicy is newWakeChObserver with the wake-source
+// dispositions of wake_class.go. A suppressed wake sends nothing and requests no
+// reason; it is counted through p.onSuppress. Nothing here edits the Change, so
+// the mayNeedWork observer sees every change exactly as before.
+func newWakeChObserverWithPolicy(wakeCh chan struct{}, p wakePolicy) itemstate.Observer {
 	return itemstate.ObserverFunc(func(change itemstate.Change, _ itemstate.Snapshot) {
 		if change.Fields&wakeChFlags == 0 || change.Origin == itemstate.OriginProbe || change.Origin == itemstate.OriginLiveRead {
 			return
 		}
-		if onWake != nil {
+		// Only an unattributed (OriginOther) change may be reduced: a webhook
+		// delivery or an engine label/status write is always kept.
+		if change.Origin == itemstate.OriginOther {
+			switch d := p.decide(change); d {
+			case wakeDrop, wakeCoalesce:
+				if d == wakeCoalesce && p.onCoalesce != nil {
+					p.onCoalesce(change.Repo, change.Number)
+				}
+				if p.onSuppress != nil {
+					p.onSuppress(d, change.Kind)
+				}
+				return
+			}
+		}
+		if p.onWake != nil {
 			switch change.Origin {
 			case itemstate.OriginWebhook:
-				onWake(wakeReasonStoreWebhook)
+				p.onWake(wakeReasonStoreWebhook)
 			case itemstate.OriginEngine:
-				onWake(wakeReasonStoreEngine)
+				p.onWake(wakeReasonStoreEngine)
 			default:
-				onWake(wakeReasonStoreOther)
+				p.onWake(storeOtherReason(change.Kind))
 			}
 		}
 		select {

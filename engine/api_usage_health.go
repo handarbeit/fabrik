@@ -41,6 +41,9 @@ type usageSummary struct {
 	wakesDropped  int64
 	wakesReq      map[string]int64
 	wakePolls     map[string]int64
+	// #2674
+	wakeIdle       map[string]int64
+	wakeSuppressed map[string]int64
 }
 
 // apiUsageSummary reads the recorder and the poll/wake counters, from memory
@@ -63,12 +66,18 @@ func (e *Engine) apiUsageSummary(n int) usageSummary {
 	out.wakesDropped = counts[countWakeDropped]
 	out.wakesReq = map[string]int64{}
 	out.wakePolls = map[string]int64{}
+	out.wakeIdle = map[string]int64{}
+	out.wakeSuppressed = map[string]int64{}
 	for k, v := range counts {
 		switch {
 		case strings.HasPrefix(k, countWakeReq):
 			out.wakesReq[strings.TrimPrefix(k, countWakeReq)] = v
 		case strings.HasPrefix(k, countWakeReasonOf):
 			out.wakePolls[strings.TrimPrefix(k, countWakeReasonOf)] = v
+		case strings.HasPrefix(k, countWakeIdleOf):
+			out.wakeIdle[strings.TrimPrefix(k, countWakeIdleOf)] = v
+		case strings.HasPrefix(k, countWakeSuppressed):
+			out.wakeSuppressed[strings.TrimPrefix(k, countWakeSuppressed)] = v
 		}
 	}
 	return out
@@ -135,11 +144,13 @@ func (e *Engine) apiUsageHealth() *localapi.APIUsageHealth {
 		ObservedSeconds: int64(sum.observed / time.Second),
 		Covers:          apiUsageCovers,
 		Polls: localapi.APIUsagePolls{
-			Polls:          sum.polls,
-			FromWake:       sum.pollsFromWake,
-			WakesDropped:   sum.wakesDropped,
-			WakesRequested: sum.wakesReq,
-			WakePolls:      sum.wakePolls,
+			Polls:           sum.polls,
+			FromWake:        sum.pollsFromWake,
+			WakesDropped:    sum.wakesDropped,
+			WakesRequested:  sum.wakesReq,
+			WakePolls:       sum.wakePolls,
+			IdleWakePolls:   nilIfEmpty(sum.wakeIdle),
+			WakesSuppressed: nilIfEmpty(sum.wakeSuppressed),
 		},
 	}
 	for _, a := range sum.apis {
@@ -166,4 +177,12 @@ func wireRows(rows []usageRow) []localapi.APIUsageRow {
 		out = append(out, localapi.APIUsageRow{Key: r.key, Requests: r.requests, ByOutcome: r.byOut})
 	}
 	return out
+}
+
+// nilIfEmpty keeps the new #2674 health maps out of the JSON when empty.
+func nilIfEmpty(m map[string]int64) map[string]int64 {
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }

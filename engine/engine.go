@@ -459,6 +459,8 @@ type Engine struct {
 	timers            timerRegistry // deadline timer registry (#2532)
 	eventStretchOff   atomic.Bool
 	timerWakeOff      atomic.Bool
+	wakeReduce        wakeReductions // #2674: per-kind neutralisation of wake reductions
+	actionSeq         atomic.Uint64  // #2674: bumped by every engine action; see action_seq.go
 	safetyNetStampOff atomic.Bool
 	// Test seams of #2542 (ADR 2542): the open-trial idle cap and the trial-PR wake.
 	openTrialCapOff  atomic.Bool
@@ -1174,7 +1176,8 @@ func (e *Engine) UseBoardCacheForTest() (*boardcache.CacheImpl, <-chan struct{})
 	cache := boardcache.NewCacheImpl(adapter, e.store, func(format string, args ...any) { e.logf(0, "cache", format, args...) })
 	e.readClient = cache
 	wake := make(chan struct{}, 4096)
-	e.store.Subscribe(newWakeChObserver(wake, e.noteWakeRequested))
+	e.store.Subscribe(newWakeChObserverWithPolicy(wake, e.wakePolicy()))
+	e.store.Subscribe(newActionSeqObserver(&e.actionSeq))
 	return cache, wake
 }
 

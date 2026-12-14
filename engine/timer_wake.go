@@ -48,6 +48,7 @@ const (
 	timerMergeStall    = "merge-stall"
 	timerUnknownMerge  = "unknown-merge"
 	timerLockOrphan    = "lock-orphan"
+	timerCoalescedWake = "coalesced-wake" // #2674: a Store change whose early wake was coalesced
 	timerRegistryLimit = 20000
 )
 

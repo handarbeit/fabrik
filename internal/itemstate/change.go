@@ -169,6 +169,12 @@ type Change struct {
 	// EngineStatusWrite is true for a LocalStatusUpdated write-through: Fabrik
 	// moved the item itself.
 	EngineStatusWrite bool
+	// Kind names the mutation type behind the change in kebab-case
+	// ("worker-exited", "item-deep-fetched", …; see kind.go), after the
+	// FromProbe/FromLiveRead wrappers are unwrapped (#2674). The wake observer
+	// uses it to attribute and, for a few self-caused kinds, suppress wakes.
+	// Empty means unknown; Origin is unchanged by it.
+	Kind string
 }
 
 // ChangePath names the refresh path behind a Change (#2170).

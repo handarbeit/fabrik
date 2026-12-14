@@ -389,7 +389,7 @@ func (s *Store) applyRepoFanout(repo string, fn func(item *ItemState) ChangeFlag
 		r, n := item.Repo, item.Number
 		s.mu.Unlock()
 
-		change := Change{Repo: r, Number: n, Fields: flags, Origin: OriginWebhook}
+		change := Change{Repo: r, Number: n, Fields: flags, Origin: OriginWebhook, Kind: "repo-fanout"}
 		s.notify(obs, change, snap)
 		changes = append(changes, change)
 	}

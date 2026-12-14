@@ -533,6 +533,14 @@ type APIUsagePolls struct {
 	// when a wake started a poll.
 	WakesRequested map[string]int64 `json:"wakes_requested"`
 	WakePolls      map[string]int64 `json:"wake_polls"`
+	// IdleWakePolls counts, per reason, the wake-started polls during which the
+	// engine made no action (no dispatch, no write, no gate decision). A
+	// conservative lower bound: concurrent worker writes make a poll look busy
+	// (#2674). Omitted when empty.
+	IdleWakePolls map[string]int64 `json:"idle_wake_polls,omitempty"`
+	// WakesSuppressed counts wakes a reduction did not send, keyed
+	// "<drop|coalesce>/<kind>" (#2674). Omitted when empty.
+	WakesSuppressed map[string]int64 `json:"wakes_suppressed,omitempty"`
 }
 
 // ChannelHealth describes the channel push (#2484). Ready is false while a freshly
