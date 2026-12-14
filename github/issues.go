@@ -1,6 +1,9 @@
 package github
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // CreateIssue creates a new GitHub issue via the REST API and returns the issue
 // number and GraphQL node ID. The node ID is required for project board and
@@ -54,16 +57,20 @@ type IssueData struct {
 	State    string
 	Labels   []string
 	Comments int
+	// ClosedAt is the issue's closed_at time; zero for an open issue or when
+	// GitHub reports none (#2677).
+	ClosedAt time.Time
 }
 
 // FetchIssue retrieves a single issue via the REST API.
 func (c *Client) FetchIssue(owner, repo string, issueNumber int) (*IssueData, error) {
 	apiURL := fmt.Sprintf("%s/repos/%s/%s/issues/%d", c.baseURL, owner, repo, issueNumber)
 	var raw struct {
-		Number   int    `json:"number"`
-		Title    string `json:"title"`
-		State    string `json:"state"`
-		Comments int    `json:"comments"`
+		Number   int        `json:"number"`
+		Title    string     `json:"title"`
+		State    string     `json:"state"`
+		Comments int        `json:"comments"`
+		ClosedAt *time.Time `json:"closed_at"`
 		Labels   []struct {
 			Name string `json:"name"`
 		} `json:"labels"`
@@ -76,6 +83,9 @@ func (c *Client) FetchIssue(owner, repo string, issueNumber int) (*IssueData, er
 		Title:    raw.Title,
 		State:    raw.State,
 		Comments: raw.Comments,
+	}
+	if raw.ClosedAt != nil {
+		issue.ClosedAt = *raw.ClosedAt
 	}
 	for _, l := range raw.Labels {
 		issue.Labels = append(issue.Labels, l.Name)

@@ -163,6 +163,9 @@ func (s *Sim) FetchLabelAppliedAt(owner, repo string, issueNumber int, labelName
 	if err != nil {
 		return time.Time{}, err
 	}
+	if iss.eventHistoryTooLarge {
+		return time.Time{}, fmt.Errorf("fetching issue events for #%d: %w: %w", issueNumber, gh.ErrEventHistoryTooLarge, gh.ErrUnprocessableEntity)
+	}
 	return iss.labelAppliedAt[labelName], nil
 }
 

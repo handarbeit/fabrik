@@ -218,6 +218,12 @@ type issueRecord struct {
 	blockedBy   []gh.Dependency
 	createdAt   time.Time
 	updatedAt   time.Time
+	// closedAt is the REST closed_at: set when the sim closes an issue or by
+	// SeedClosedAt, zero while open (#2677).
+	closedAt time.Time
+	// eventHistoryTooLarge makes FetchLabelAppliedAt fail as GitHub does for an
+	// issue with more than 10,000 events (#2677).
+	eventHistoryTooLarge bool
 }
 
 // nodeID synthesises the issue's GraphQL node ID. Sim node IDs are readable

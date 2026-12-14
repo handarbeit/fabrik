@@ -16,3 +16,12 @@ func (e *Engine) SetArchiveEligibleMemoDisabledForTest() (restore func()) {
 	e.archiveMemoOff.Store(true)
 	return func() { e.archiveMemoOff.Store(false) }
 }
+
+// SetArchiveClosedAtFallbackDisabledForTest removes the closedAt anchor the
+// archive scan uses when an issue's event history is too large to read (#2677,
+// ADR 2677), so that refusal is treated like any other label-time error, and
+// returns the restore function.
+func (e *Engine) SetArchiveClosedAtFallbackDisabledForTest() (restore func()) {
+	e.archiveClosedAtFallbackOff.Store(true)
+	return func() { e.archiveClosedAtFallbackOff.Store(false) }
+}

@@ -329,6 +329,9 @@ func (s *Sim) SeedIssue(ownerRepo string, seed IssueSeed) *Sim {
 		createdAt:      now,
 		updatedAt:      now,
 	}
+	if state == "CLOSED" {
+		iss.closedAt = now
+	}
 	for _, l := range iss.labels {
 		iss.labelAppliedAt[l] = now
 		r.labelVocab[l] = true
@@ -532,6 +535,7 @@ func (s *Sim) SeedPR(ownerRepo string, seed PRSeed) *Sim {
 		for _, n := range closingIssueNumbers(pr) {
 			if iss, ok := r.issues[n]; ok && iss.state != "CLOSED" {
 				iss.state = "CLOSED"
+				iss.closedAt = now
 				iss.updatedAt = now
 			}
 		}

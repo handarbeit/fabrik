@@ -350,6 +350,9 @@ type Engine struct {
 	archive           archiveState
 	archiveBackoffOff atomic.Bool
 	archiveMemoOff    atomic.Bool
+	// archiveClosedAtFallbackOff disables the closedAt anchor used when an issue's
+	// event history is too large to read (#2677); test seam.
+	archiveClosedAtFallbackOff atomic.Bool
 
 	// rebaseLabelPendingClearOff restores the merge gate leaving fabrik:rebase-needed
 	// in place while CI is pending on a conflict-free head (#2613); test seam
