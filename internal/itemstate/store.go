@@ -356,7 +356,7 @@ func (s *Store) applySingleItem(m Mutation) (Snapshot, []Change, error) {
 	repo, number := item.Repo, item.Number
 	s.mu.Unlock()
 
-	change := Change{Repo: repo, Number: number, Fields: flags}
+	change := Change{Repo: repo, Number: number, Fields: flags, Kind: mutationKind(m)}
 	annotateLabelChange(&change, m, before.Labels, snap.state.Labels, before.LabelsKnown || (existed && s.legacyLabelBaseline.Load()))
 	annotateLifecycleChange(&change, m, before, snap.state, existed)
 	annotateStatusChange(&change, m, before.Status, snap.state.Status, existed)
@@ -1462,7 +1462,7 @@ func (s *Store) applyBoardReconciled(v BoardReconciled) (Snapshot, []Change, err
 		repo, number := item.Repo, item.Number
 		s.mu.Unlock()
 
-		change := Change{Repo: repo, Number: number, Fields: flags, Path: PathReconcile}
+		change := Change{Repo: repo, Number: number, Fields: flags, Path: PathReconcile, Kind: KindBoardReconcile}
 		if before.LabelsKnown || (existed && s.legacyLabelBaseline.Load()) {
 			change.LabelDeltas = diffLabels(before.Labels, snap.state.Labels)
 		}
@@ -1517,7 +1517,7 @@ func (s *Store) applyProjectV2ItemEdited(v ProjectV2ItemEdited) (Snapshot, []Cha
 	repo, number := item.Repo, item.Number
 	s.mu.Unlock()
 
-	change := Change{Repo: repo, Number: number, Fields: StatusChanged}
+	change := Change{Repo: repo, Number: number, Fields: StatusChanged, Kind: KindProjectEdited}
 	if before.Status != "" && before.Status != snap.state.Status {
 		change.PrevStatus = before.Status
 	}
@@ -1586,7 +1586,7 @@ func (s *Store) applyCheckRunCompleted(v CheckRunCompleted) (Snapshot, []Change,
 	repo, number := item.Repo, item.Number
 	s.mu.Unlock()
 
-	change := Change{Repo: repo, Number: number, Fields: LinkedPRChanged}
+	change := Change{Repo: repo, Number: number, Fields: LinkedPRChanged, Kind: "check-run-completed"}
 	obs := s.captureObservers()
 	s.notify(obs, change, snap)
 	return snap, []Change{change}, nil
@@ -1923,7 +1923,7 @@ func (s *Store) Reset(items []gh.ProjectItem) {
 			s.prToKey[prKeyFor(item.Repo, item.LinkedPR.Number)] = key
 		}
 		notifications = append(notifications, resetNotification{
-			change: Change{Repo: item.Repo, Number: item.Number, Fields: flags},
+			change: Change{Repo: item.Repo, Number: item.Number, Fields: flags, Kind: KindReset},
 			snap:   newSnapshot(*item),
 		})
 	}
