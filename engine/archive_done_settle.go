@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -203,7 +204,7 @@ type archivePoll struct {
 	budget int
 	seen   map[string]struct{}
 
-	cached, memo, fetched, found, zero, errs, backedOff, budgetSkipped int
+	cached, memo, fetched, found, zero, errs, backedOff, budgetSkipped, fallback int
 }
 
 // summary is the single per-poll line, empty in steady state (every item cached
@@ -213,8 +214,8 @@ func (p *archivePoll) summary() string {
 	if p.fetched == 0 && p.backedOff == 0 && p.budgetSkipped == 0 {
 		return ""
 	}
-	return fmt.Sprintf("archive-done scan: %d done item(s): %d cached, %d from memo, %d fetched (%d found, %d not found, %d error), %d backed off, %d deferred by budget",
-		len(p.seen), p.cached, p.memo, p.fetched, p.found, p.zero, p.errs, p.backedOff, p.budgetSkipped)
+	return fmt.Sprintf("archive-done scan: %d done item(s): %d cached, %d from memo, %d fetched (%d found, %d not found, %d error), %d backed off, %d deferred by budget, %d from closedAt",
+		len(p.seen), p.cached, p.memo, p.fetched, p.found, p.zero, p.errs, p.backedOff, p.budgetSkipped, p.fallback)
 }
 
 // maybeArchiveDoneItem evaluates and, if the grace period has elapsed, archives
@@ -307,6 +308,12 @@ func (e *Engine) archiveEligibleAt(owner, repo, repoStr string, item gh.ProjectI
 	appliedAt, err := e.labelTimeClient(readerArchiveDone).FetchLabelAppliedAt(owner, repo, item.Number, completeLabel)
 	if err != nil {
 		poll.errs++
+		if errors.Is(err, gh.ErrEventHistoryTooLarge) && !e.archiveClosedAtFallbackOff.Load() {
+			if at, ok := e.archiveClosedAtFallback(owner, repo, repoStr, item, key); ok {
+				poll.fallback++
+				return at, true
+			}
+		}
 		e.logf(item.Number, "warn", "archive-done: could not fetch %s label timestamp: %v\n", completeLabel, err)
 		if !e.archiveBackoffOff.Load() {
 			e.archive.holdFor(key, now, e.githubRecheckInterval())
@@ -338,5 +345,38 @@ func (e *Engine) archiveEligibleAt(owner, repo, repoStr string, item gh.ProjectI
 	if misses := e.archive.remember(key, eligibleAt); misses > 0 {
 		e.logf(item.Number, "archive", "archive-done: %s label time found for %s after %d miss(es)\n", completeLabel, key, misses)
 	}
+	return eligibleAt, true
+}
+
+// archiveClosedAtFallback anchors the archive grace period on the issue's closed
+// time when its event history is too large for the label-time read (#2677, ADR
+// 2677). Called only after FetchLabelAppliedAt returned ErrEventHistoryTooLarge.
+// It requires the board to show the item closed (so an open item costs no read)
+// and a live FetchIssue to confirm State == "closed" with a non-zero closed_at;
+// anything else returns false and the caller keeps today's hold. The result is
+// cached in the Store and memo exactly like a found label time, so the issue is
+// read at most once and the log line appears once per engine lifetime.
+func (e *Engine) archiveClosedAtFallback(owner, repo, repoStr string, item gh.ProjectItem, key string) (time.Time, bool) {
+	if !item.IsClosed {
+		return time.Time{}, false
+	}
+	issue, err := e.scopedClientNamed(readerArchiveDone).FetchIssue(owner, repo, item.Number)
+	if err != nil {
+		e.logf(item.Number, "warn", "archive-done: could not read closedAt for %s: %v\n", key, err)
+		return time.Time{}, false
+	}
+	if issue == nil || issue.State != "closed" || issue.ClosedAt.IsZero() {
+		return time.Time{}, false
+	}
+	e.logf(item.Number, "archive", "archive-done: event history unreadable for %s — using closedAt %s\n", key, issue.ClosedAt.UTC().Format(time.RFC3339))
+
+	eligibleAt := issue.ClosedAt.Add(e.cfg.ArchiveAfter)
+	e.store.Apply(itemstate.CooldownRecorded{
+		Repo:   repoStr,
+		Number: item.Number,
+		Reason: archiveEligibleAtCooldownReason,
+		Until:  eligibleAt,
+	})
+	e.archive.remember(key, eligibleAt)
 	return eligibleAt, true
 }

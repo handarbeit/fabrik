@@ -593,3 +593,118 @@ func TestSettleArchiveDoneItems_FetchBudgetCappedPerPoll(t *testing.T) {
 		t.Errorf("expected all 5 items fetched after budget lifted on next poll, got %d calls", len(client.fetchLabelAppliedAtCalls))
 	}
 }
+
+// --- closedAt fallback for an unreadable event history (#2677, ADR 2677) ---
+
+func tooLargeErr() error {
+	return fmt.Errorf("fetching issue events for #1: %w: %w", gh.ErrEventHistoryTooLarge, gh.ErrUnprocessableEntity)
+}
+
+func closedArchiveBoard(n int, closed bool) *gh.ProjectBoard {
+	b := archiveTestBoard(n)
+	b.Items[0].IsClosed = closed
+	return b
+}
+
+func fallbackEngine(t *testing.T, issue *gh.IssueData, issueErr error, labelErr error) (*Engine, *mockGitHubClient, *int) {
+	t.Helper()
+	client := &mockGitHubClient{}
+	eng := testEngineWithStages(t, client, closedAdvanceStages())
+	eng.cfg.ArchiveAfter = 24 * time.Hour
+	eng.cfg.PollSeconds = 60
+	issueReads := 0
+	client.fetchLabelAppliedAtFn = func(string, string, int, string) (time.Time, error) {
+		return time.Time{}, labelErr
+	}
+	client.fetchIssueFn = func(string, string, int) (*gh.IssueData, error) {
+		issueReads++
+		return issue, issueErr
+	}
+	return eng, client, &issueReads
+}
+
+func TestArchiveScan_EventHistoryTooLarge_ArchivesFromClosedAtAfterGraceOnly(t *testing.T) {
+	// Before the grace period: closed 1h ago.
+	eng, client, reads := fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-time.Hour)}, nil, tooLargeErr())
+	lines := archiveLogCapture(eng)
+	board := closedArchiveBoard(50, true)
+	eng.settleArchiveDoneItems(board)
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Fatalf("archived before closedAt+ArchiveAfter")
+	}
+	snap, _ := eng.store.Get("owner/repo", 50)
+	if at := snap.CooldownAt(archiveEligibleAtCooldownReason); at.IsZero() {
+		t.Errorf("fallback result was not cached")
+	}
+
+	// Past the grace period: closed 25h ago, fresh engine.
+	eng, client, reads = fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-25 * time.Hour)}, nil, tooLargeErr())
+	lines = archiveLogCapture(eng)
+	for i := 0; i < 3; i++ {
+		eng.settleArchiveDoneItems(closedArchiveBoard(51, true))
+	}
+	if len(client.archiveProjectItemCalls) == 0 {
+		t.Fatalf("not archived after closedAt+ArchiveAfter")
+	}
+	if *reads != 1 {
+		t.Errorf("FetchIssue reads = %d, want 1", *reads)
+	}
+	if n := countContaining(lines(), "event history unreadable for owner/repo#51 — using closedAt"); n != 1 {
+		t.Errorf("fallback line logged %d times, want 1", n)
+	}
+}
+
+func TestArchiveScan_EventHistoryTooLarge_NeutralisedLeavesItemUnarchived(t *testing.T) {
+	eng, client, reads := fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-25 * time.Hour)}, nil, tooLargeErr())
+	defer eng.SetArchiveClosedAtFallbackDisabledForTest()()
+	eng.settleArchiveDoneItems(closedArchiveBoard(52, true))
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Fatalf("archived with the fallback neutralised")
+	}
+	if *reads != 0 {
+		t.Errorf("FetchIssue read with the fallback neutralised")
+	}
+}
+
+func TestArchiveScan_OtherLabelTimeFailuresDoNotUseTheFallback(t *testing.T) {
+	closed := &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-25 * time.Hour)}
+	cases := map[string]error{
+		"not found (zero)": nil,
+		"transport":        errors.New("connection reset"),
+		"forbidden":        fmt.Errorf("x: %w", gh.ErrForbidden),
+		"not found 404":    fmt.Errorf("x: %w", gh.ErrNotFound),
+		"plain 422":        fmt.Errorf("x: %w", gh.ErrUnprocessableEntity),
+	}
+	for name, labelErr := range cases {
+		eng, client, reads := fallbackEngine(t, closed, nil, labelErr)
+		eng.settleArchiveDoneItems(closedArchiveBoard(53, true))
+		if len(client.archiveProjectItemCalls) != 0 || *reads != 0 {
+			t.Errorf("%s: archived=%d issueReads=%d, want none", name, len(client.archiveProjectItemCalls), *reads)
+		}
+	}
+}
+
+func TestArchiveScan_EventHistoryTooLarge_IneligibleItemsKeepTodaysBehaviour(t *testing.T) {
+	old := time.Now().Add(-25 * time.Hour)
+	cases := map[string]struct {
+		board *gh.ProjectBoard
+		issue *gh.IssueData
+		err   error
+	}{
+		"board shows open":   {closedArchiveBoard(54, false), &gh.IssueData{State: "closed", ClosedAt: old}, nil},
+		"live state open":    {closedArchiveBoard(54, true), &gh.IssueData{State: "open", ClosedAt: old}, nil},
+		"zero closedAt":      {closedArchiveBoard(54, true), &gh.IssueData{State: "closed"}, nil},
+		"FetchIssue failure": {closedArchiveBoard(54, true), nil, errors.New("boom")},
+	}
+	for name, tc := range cases {
+		eng, client, _ := fallbackEngine(t, tc.issue, tc.err, tooLargeErr())
+		eng.settleArchiveDoneItems(tc.board)
+		if len(client.archiveProjectItemCalls) != 0 {
+			t.Errorf("%s: archived", name)
+		}
+		snap, _ := eng.store.Get("owner/repo", 54)
+		if at := snap.CooldownAt(archiveEligibleAtCooldownReason); !at.IsZero() {
+			t.Errorf("%s: eligible-at cached", name)
+		}
+	}
+}
