@@ -345,6 +345,41 @@ func TestWakePollOutcome_GateDecisionIsWork(t *testing.T) {
 	}
 }
 
+// A poll that only re-confirms a standing hold, or clears a hold that is not
+// there, did nothing: counting it as work would bias idle_wake_polls toward busy
+// on any board with one item waiting on CI or review (#2674 review).
+func TestWakePollOutcome_GateReconfirmationIsNotWork(t *testing.T) {
+	eng, _ := wakeEngine(t)
+	item := gh.ProjectItem{Number: 1, Repo: "owner/repo"}
+	// A first sighting of an item with no hold: a clear changes nothing.
+	eng.store.Apply(itemstate.LocalStatusUpdated{Repo: "owner/repo", Number: 1, NewStatus: "Validate"})
+	before := eng.actionSeq.Load()
+	eng.noteGateClear(item, "ci")
+	if eng.actionSeq.Load() != before {
+		t.Fatal("clearing a hold that was not held counted as engine work")
+	}
+
+	eng.noteGateHold(item, "ci", "waiting", nil) // a new hold: work
+	before = eng.actionSeq.Load()
+	eng.noteGateHold(item, "ci", "waiting", nil) // re-confirmation: not work
+	if eng.actionSeq.Load() != before {
+		t.Fatal("re-confirming a standing hold counted as engine work")
+	}
+	eng.noteGateHold(item, "ci", "failing", nil) // reason changed: work
+	if eng.actionSeq.Load() == before {
+		t.Fatal("a hold with a changed reason was not counted as engine work")
+	}
+	before = eng.actionSeq.Load()
+	eng.noteGateClear(item, "review") // another gate's clear: not work
+	if eng.actionSeq.Load() != before {
+		t.Fatal("clearing another gate's hold counted as engine work")
+	}
+	eng.noteGateClear(item, "ci") // removes the standing hold: work
+	if eng.actionSeq.Load() == before {
+		t.Fatal("clearing a standing hold was not counted as engine work")
+	}
+}
+
 func TestWakePollOutcome_DroppedWakeIsNeverCredited(t *testing.T) {
 	eng, _ := wakeEngine(t)
 	eng.requestWake(wakeReasonTrialCI)

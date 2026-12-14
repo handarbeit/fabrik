@@ -13,7 +13,10 @@ import (
 //   - an engine label, status, close or body write (OriginEngine),
 //   - a worker dispatch (worker-entered), a lock taken (local-lock-acquired),
 //   - an engine comment (local-comment-added),
-//   - a gate hold or clear recorded by noteGateHold / noteGateClear.
+//   - a gate decision that changes the recorded hold (noteGateHold with a new
+//     hold, reason or gate; noteGateClear that removes a standing hold). A gate
+//     that re-confirms a hold, or clears nothing, runs on every poll and is not
+//     work.
 //
 // The poll loop samples it before and after a wake-started poll; if it did not
 // move, the poll is counted as an idle wake poll for every reason that started

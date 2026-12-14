@@ -263,13 +263,20 @@ func (e *Engine) noteGateHold(item gh.ProjectItem, gate, reason string, ids []st
 func (e *Engine) noteGateHoldFact(item gh.ProjectItem, gate, reason string, ids []string, noConflict bool) {
 	repo := itemOwnerRepoString(item, e.defaultRepo())
 	now := e.now()
-	e.noteAction() // a gate decision (#2674): the poll that made it did work
+	// A gate decision is work only when it changes the recorded hold (#2674): a
+	// poll that merely re-confirms a standing hold did nothing. No snapshot means
+	// no standing hold, so the record is new.
+	changed := true
 	if snap, ok := e.store.Peek(repo, item.Number); ok {
+		changed = gateHoldChangesState(snap.State().GateHold, gate, reason, now, e.wedgeLapseFor(gate))
 		// A hold the gate has not re-confirmed within its lapse ended; this call
 		// starts a new one rather than inheriting the old Since.
 		if old := snap.State().GateHold; old != nil && old.Gate == gate && now.Sub(old.ConfirmedAt) > e.wedgeLapseFor(gate) {
 			e.store.Apply(itemstate.GateHoldCleared{Repo: repo, Number: item.Number, Gate: gate})
 		}
+	}
+	if changed {
+		e.noteAction()
 	}
 	e.store.Apply(itemstate.GateHoldRecorded{Repo: repo, Number: item.Number,
 		Hold: itemstate.GateHold{Gate: gate, Reason: reason, IDs: ids, Since: now, ConfirmedAt: now, NoConflict: noConflict}})
@@ -290,7 +297,13 @@ func (e *Engine) noteGateHoldFact(item gh.ProjectItem, gate, reason string, ids 
 // noteGateClear records that gate is no longer holding item.
 func (e *Engine) noteGateClear(item gh.ProjectItem, gate string) {
 	repo := itemOwnerRepoString(item, e.defaultRepo())
-	e.noteAction()
+	// Clearing is work only when it removes a standing hold of this gate (#2674);
+	// the gates call noteGateClear on every evaluation that finds nothing held.
+	if snap, ok := e.store.Peek(repo, item.Number); ok {
+		if old := snap.State().GateHold; old != nil && old.Gate == gate {
+			e.noteAction()
+		}
+	}
 	e.store.Apply(itemstate.GateHoldCleared{Repo: repo, Number: item.Number, Gate: gate})
 	ce := e.channelEvents()
 	if ce == nil {
@@ -322,4 +335,15 @@ func (e *Engine) channelReevaluate(repo string, number int) {
 	}
 	ce.mu.Unlock()
 	ce.signal()
+}
+
+// gateHoldChangesState reports whether recording a hold of gate with reason
+// changes the item's recorded hold: there is none, it is another gate's, the
+// reason differs, or the old one lapsed unconfirmed (and so ended). A repeat of
+// a standing hold only refreshes ConfirmedAt and is not an engine action (#2674).
+func gateHoldChangesState(old *itemstate.GateHold, gate, reason string, now time.Time, lapse time.Duration) bool {
+	if old == nil || old.Gate != gate || old.Reason != reason {
+		return true
+	}
+	return now.Sub(old.ConfirmedAt) > lapse
 }

@@ -32,7 +32,11 @@ apply. Each poll makes a fixed set of reads, so the poll count sets API cost.
    `omitempty`. The hourly `[api-usage]` line gains a `wakes[requested ...; polls ...; idle ...;
    suppressed ...]` segment (top five of each).
 4. **Idle wake polls.** `Engine.actionSeq` counts engine actions: engine-origin writes, worker
-   dispatch, lock acquisition, the engine's own comments and every recorded gate hold or clear.
+   dispatch, lock acquisition, the engine's own comments and every gate decision that changes the
+   recorded hold (a new hold, a changed reason or gate, a hold that lapsed unconfirmed, or a clear
+   that removes a standing hold). A gate that only re-confirms a standing hold, or clears a hold
+   that is not there, runs on every poll for any item waiting on CI or review and is not counted:
+   counting it would make nearly every poll look productive.
    The poll loop samples it around a wake-started poll; if it did not move, the poll is
    counted under `wake-poll-idle:<reason>` for every reason that started it. It is a **lower
    bound** on work (a worker that writes during the poll makes it look productive), so it can
@@ -53,6 +57,11 @@ apply. Each poll makes a fixed set of reads, so the poll count sets API cost.
    registry, which caps `PollWithBackoff` and re-queues the item into `mayNeedWork` (it is not
    an admission cooldown, so ADR 2096 and ADR 039 hold). Today the same change would have been
    acted on at the next poll that its wake started; the worst case is one configured interval later.
+   The bound has two non-production exceptions: the deadline registry is bypassed when
+   `SetTimerWakeDisabledForTest` is on (a test seam) and when it holds 20000 entries, and in both
+   cases the item stays in `cycleSet` and the periodic re-evaluation covers it. The registry's
+   floor is `PollSeconds/2` (at least 1 s), which is never above the `PollSeconds` deadline
+   requested here.
 
 ## Wake sources and dispositions
 
