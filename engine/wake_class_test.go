@@ -250,7 +250,16 @@ func TestWakeRulesAreDocumentedAndReachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ADR 2674 is missing: %v", err)
 	}
+	producible := map[string]bool{}
+	for _, m := range []itemstate.Mutation{
+		itemstate.WorkerEntered{}, itemstate.LocalLockAcquired{}, itemstate.ItemDeepFetched{}, itemstate.LocalCommentAdded{},
+	} {
+		producible[itemstate.MutationKindForTest(m)] = true
+	}
 	for _, kind := range wakeKindsWithRules() {
+		if !producible[kind] {
+			t.Errorf("rule %q names a kind no mutation type produces", kind)
+		}
 		r := wakeRules[kind]
 		if strings.TrimSpace(r.why) == "" || r.disposition == wakeKeep {
 			t.Errorf("rule %q has no rationale or is a no-op", kind)
