@@ -70,9 +70,18 @@ func TestWakeAttribution_EmptyKindIsTheNamedResidual(t *testing.T) {
 	}
 }
 
-// FR-003: attribution alone changes no wake count.
+// FR-003: attribution alone changes no wake count. The sequence includes every
+// reduced kind, so the comparison is only equal if each reduction suppresses
+// exactly the wakes it claims and attribution loses or invents none: with the
+// reductions neutralised every change requests a wake, and with them on the
+// requested wakes plus the suppressed ones must add up to the same total, per
+// reason for the kept kinds.
 func TestWakeAttribution_TotalsMatchWithoutReductions(t *testing.T) {
-	run := func(reduce bool) (int, int) {
+	type result struct {
+		requested  map[string]int64
+		suppressed map[string]int64
+	}
+	run := func(reduce bool) result {
 		eng, ch := wakeEngine(t)
 		if !reduce {
 			eng.SetWakeReductionDisabledForTest("", true)
@@ -81,17 +90,45 @@ func TestWakeAttribution_TotalsMatchWithoutReductions(t *testing.T) {
 		drainWakeCh(ch)
 		eng.store.Apply(itemstate.WorkerExited{Repo: "owner/repo", Number: 1})
 		eng.store.Apply(itemstate.LocalLockReleased{Repo: "owner/repo", Number: 1})
+		// The reduced kinds: a dispatch write pair and the engine's own comment.
+		eng.store.Apply(itemstate.WorkerEntered{Repo: "owner/repo", Number: 1, StageName: "Plan", StartedAt: time.Now()})
+		eng.store.Apply(itemstate.LocalLockAcquired{Repo: "owner/repo", Number: 1, User: "me", AcquiredAt: time.Now()})
+		eng.store.Apply(itemstate.LocalCommentAdded{Repo: "owner/repo", Number: 1, Comment: gh.Comment{DatabaseID: 9, Author: "bot", Body: "x"}})
 		eng.store.Apply(itemstate.IssueLabeled{Repo: "owner/repo", Number: 1, Label: "fabrik:yolo"})
-		var total int64
-		for _, v := range eng.apiUsageSummary(50).wakesReq {
-			total += v
-		}
-		return int(total), len(ch)
+		s := eng.apiUsageSummary(50)
+		return result{requested: s.wakesReq, suppressed: s.wakeSuppressed}
 	}
-	a, _ := run(true)
-	b, _ := run(false)
-	if a != b {
-		t.Fatalf("kept-kind wakes differ with reductions on/off: %d vs %d", a, b)
+	on, off := run(true), run(false)
+
+	if len(off.suppressed) != 0 {
+		t.Fatalf("neutralised reductions still suppressed wakes: %v", off.suppressed)
+	}
+	var suppressed int64
+	for _, v := range on.suppressed {
+		suppressed += v
+	}
+	if suppressed == 0 {
+		t.Fatalf("no reduced kind was suppressed with reductions on: the sequence proves nothing (%v)", on.requested)
+	}
+	var onTotal, offTotal int64
+	for _, v := range on.requested {
+		onTotal += v
+	}
+	for _, v := range off.requested {
+		offTotal += v
+	}
+	if onTotal+suppressed != offTotal {
+		t.Fatalf("requested %d + suppressed %d != %d wakes with reductions neutralised", onTotal, suppressed, offTotal)
+	}
+	// Per reason, the reasons the reductions do not touch are identical.
+	for _, r := range []string{
+		"store-change/other:worker-exited",
+		"store-change/other:local-lock-released",
+		wakeReasonStoreEngine,
+	} {
+		if on.requested[r] != off.requested[r] {
+			t.Errorf("%s: %d with reductions, %d without", r, on.requested[r], off.requested[r])
+		}
 	}
 }
 
