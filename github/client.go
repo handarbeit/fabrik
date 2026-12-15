@@ -85,6 +85,14 @@ type clientCore struct {
 	// SetShortPageStopDisabledForTest.
 	shortPageStopDisabled atomic.Bool
 
+	// labelTimeCheckDisabled / labelUnknownMemoDisabled / labelTimeClock are the
+	// test seams of the label-time consistency check (#2679), and labelTime its
+	// bookkeeping (unknown memo, episode set). See label_timeline.go.
+	labelTimeCheckDisabled   atomic.Bool
+	labelUnknownMemoDisabled atomic.Bool
+	labelTimeClock           atomic.Pointer[func() time.Time]
+	labelTime                labelTimeState
+
 	// cond is the opt-in conditional-request cache (#1952); nil (the default)
 	// means no If-None-Match is ever sent. See EnableConditionalRequests.
 	cond *condCache

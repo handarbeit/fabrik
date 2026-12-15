@@ -209,17 +209,16 @@ type labelEventPage []struct {
 	} `json:"label"`
 }
 
-// fetchLatestLabelEvent pages the issue events API and returns the newest
-// created_at of an event of the given kind ("labeled" or "unlabeled") for
-// labelName, or the zero time when there is none.
-func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labelName, kind string) (time.Time, error) {
-	var latest time.Time
+// readLabelHistory pages the issue events API and returns the newest labeled
+// and unlabeled event times seen for labelName (zero = none).
+func (c *Client) readLabelHistory(owner, repo string, issueNumber int, labelName string) (labelHistory, error) {
+	var h labelHistory
 	for page := 1; page <= restMaxPages; page++ {
 		apiURL := fmt.Sprintf("%s/repos/%s/%s/issues/%d/events?per_page=%d&page=%d",
 			c.baseURL, owner, repo, issueNumber, restPageSize, page)
 		var events labelEventPage
 		if err := condGetJSONIn(c, c.labelEventCache(), apiURL, &events); err != nil {
-			return time.Time{}, fmt.Errorf("fetching issue events for #%d: %w", issueNumber, err)
+			return labelHistory{}, fmt.Errorf("fetching issue events for #%d: %w", issueNumber, err)
 		}
 		if len(events) == 0 {
 			break
@@ -229,22 +228,66 @@ func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labe
 		// still triggers another request.
 		shortPage := len(events) < restPageSize && !c.shortPageStopDisabled.Load()
 		for _, ev := range events {
-			if ev.Event != kind || ev.Label == nil || ev.Label.Name != labelName {
+			if ev.Label == nil || ev.Label.Name != labelName {
+				continue
+			}
+			if ev.Event != "labeled" && ev.Event != "unlabeled" {
 				continue
 			}
 			t, err := time.Parse(time.RFC3339, ev.CreatedAt)
 			if err != nil {
 				continue
 			}
-			if t.After(latest) {
-				latest = t
+			if ev.Event == "labeled" {
+				if t.After(h.labeled) {
+					h.labeled = t
+				}
+			} else if t.After(h.unlabeled) {
+				h.unlabeled = t
 			}
 		}
 		if shortPage {
 			break
 		}
 	}
-	return latest, nil
+	return h, nil
+}
+
+// fetchLatestLabelEvent returns the newest created_at of an event of the given
+// kind ("labeled" or "unlabeled") for labelName.
+//
+// Under App auth GitHub can return a silently truncated history (#2679, ADR
+// 2679), so the answer is checked against the labels the issue carries now. A
+// contradicting answer is rechecked against the GraphQL timeline and, if that
+// cannot settle it either, becomes ErrLabelTimeUnknown — never zero and never
+// an older time. A consistent answer costs no extra request. A zero time with a
+// nil error still means "no such event, and nothing contradicts that".
+func (c *Client) fetchLatestLabelEvent(owner, repo string, issueNumber int, labelName, kind string) (time.Time, error) {
+	key := labelTimeKey(owner, repo, issueNumber, labelName, kind)
+	disabled := c.labelTimeCheckDisabled.Load()
+	if !disabled && c.unknownMemoHit(key) {
+		return time.Time{}, fmt.Errorf("%s time of %q on %s/%s#%d: %w", kind, labelName, owner, repo, issueNumber, ErrLabelTimeUnknown)
+	}
+	h, err := c.readLabelHistory(owner, repo, issueNumber, labelName)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if disabled {
+		return h.pick(kind), nil
+	}
+	if !h.mayContradict(kind) {
+		c.endLabelEpisode(key)
+		return h.pick(kind), nil
+	}
+	present, err := c.labelPresent(owner, repo, issueNumber, labelName)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("checking %q on #%d against its event history: %w", labelName, issueNumber, err)
+	}
+	if h.consistent(kind, present) {
+		c.endLabelEpisode(key)
+		return h.pick(kind), nil
+	}
+	return c.resolveInconsistentLabelTime(owner, repo, issueNumber, labelName, kind, present, key)
 }
 
 // ensureLabel creates a label with the given description and color if it does

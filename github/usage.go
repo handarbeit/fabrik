@@ -84,8 +84,12 @@ type UsageRecorder struct {
 	mu      sync.Mutex
 	started time.Time
 	buckets [usageBuckets]usageBucket
-	scopes  map[string]struct{}
-	ops     map[string]struct{}
+	// ltBuckets is the rolling counter of label-time consistency checks
+	// (#2679). It is separate from buckets so these counts are never read as
+	// requests.
+	ltBuckets [usageBuckets]labelTimeBucket
+	scopes    map[string]struct{}
+	ops       map[string]struct{}
 }
 
 // NewUsageRecorder builds a recorder. now is the clock (nil = time.Now); tests
@@ -153,6 +157,46 @@ func (r *UsageRecorder) Record(api UsageAPI, op, scope string, outcome UsageOutc
 	}
 }
 
+type labelTimeKeyT struct {
+	reader  string
+	outcome LabelTimeOutcome
+}
+
+type labelTimeBucket struct {
+	minute int64
+	m      map[labelTimeKeyT]int64
+}
+
+// RecordLabelTime counts one label-time consistency check outcome for reader
+// (#2679, R5). It is not a request count.
+func (r *UsageRecorder) RecordLabelTime(reader string, outcome LabelTimeOutcome) {
+	if r == nil {
+		return
+	}
+	if reader == "" {
+		reader = UnattributedScope
+	}
+	minute := r.now().Unix() / 60
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := &r.ltBuckets[minute%usageBuckets]
+	if b.minute != minute || b.m == nil {
+		b.minute = minute
+		b.m = make(map[labelTimeKeyT]int64)
+	}
+	if _, ok := b.m[labelTimeKeyT{reader, outcome}]; !ok && len(b.m) >= usageMaxScopes {
+		reader = usageOverflowSc
+	}
+	b.m[labelTimeKeyT{reader, outcome}]++
+}
+
+// LabelTimeEntry is one aggregated (reader, outcome) count over the window.
+type LabelTimeEntry struct {
+	Reader  string
+	Outcome LabelTimeOutcome
+	Count   int64
+}
+
 // UsageEntry is one aggregated (API, operation, scope, outcome) count over the
 // window.
 type UsageEntry struct {
@@ -174,6 +218,9 @@ type UsageSnapshot struct {
 	Observed time.Duration
 	Window   time.Duration
 	Entries  []UsageEntry
+	// LabelTime counts label-time consistency checks (#2679), sorted by count
+	// descending then reader and outcome.
+	LabelTime []LabelTimeEntry
 }
 
 // Snapshot copies the requests of the last hour. Entries are sorted by
@@ -202,6 +249,16 @@ func (r *UsageRecorder) Snapshot() UsageSnapshot {
 			a.costSum += c.costSum
 			a.costKnown += c.costKnown
 			a.costUnknown += c.costUnknown
+		}
+	}
+	ltAgg := make(map[labelTimeKeyT]int64)
+	for i := range r.ltBuckets {
+		b := &r.ltBuckets[i]
+		if b.m == nil || b.minute <= nowMin-usageBuckets || b.minute > nowMin {
+			continue
+		}
+		for k, n := range b.m {
+			ltAgg[k] += n
 		}
 	}
 	r.mu.Unlock()
@@ -234,5 +291,19 @@ func (r *UsageRecorder) Snapshot() UsageSnapshot {
 		}
 		return a.Outcome < b.Outcome
 	})
-	return UsageSnapshot{Observed: observed, Window: UsageWindow, Entries: entries}
+	lt := make([]LabelTimeEntry, 0, len(ltAgg))
+	for k, n := range ltAgg {
+		lt = append(lt, LabelTimeEntry{Reader: k.reader, Outcome: k.outcome, Count: n})
+	}
+	sort.Slice(lt, func(i, j int) bool {
+		a, b := lt[i], lt[j]
+		if a.Count != b.Count {
+			return a.Count > b.Count
+		}
+		if a.Reader != b.Reader {
+			return a.Reader < b.Reader
+		}
+		return a.Outcome < b.Outcome
+	})
+	return UsageSnapshot{Observed: observed, Window: UsageWindow, Entries: entries, LabelTime: lt}
 }
