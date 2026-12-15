@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"time"
 
 	gh "github.com/handarbeit/fabrik/github"
@@ -44,12 +45,39 @@ func (e *Engine) effectiveAnchor(item gh.ProjectItem, owner, repoName, logTag, p
 	}
 	resumedAt, err := e.labelTimeClient(readerCIBackstop).FetchLabelRemovedAt(owner, repoName, item.Number, ciBackstopResumeLabel)
 	if err != nil {
+		if errors.Is(err, gh.ErrLabelTimeUnknown) && !e.unknownAnchorBoundOff.Load() {
+			// A truncated event history (#2679, ADR 2679) hides the resume time, so
+			// paused time may be wrongly counted toward the timeout. Treat the
+			// anchor as "not yet established" for one window from the first
+			// unknown, then fall back to the label anchor: it neither escalates
+			// early nor fails open into never escalating (#2059).
+			since, _ := e.anchorUnknownSince.LoadOrStore(key, time.Now())
+			if t, _ := since.(time.Time); time.Since(t) < window {
+				e.logf(item.Number, logTag, "%s removal time unknown for %s — treating the anchor as not yet established for %s\n", ciBackstopResumeLabel, purpose, window)
+				return t
+			}
+			e.logf(item.Number, logTag, "%s removal time still unknown for %s after %s — using the label anchor\n", ciBackstopResumeLabel, purpose, window)
+			return appliedAt
+		}
 		e.logf(item.Number, logTag, "could not read %s removal time for %s (using the label anchor): %v\n", ciBackstopResumeLabel, purpose, err)
 		return appliedAt
 	}
+	e.anchorUnknownSince.Delete(key)
 	if resumedAt.After(appliedAt) {
 		e.ciBackstopResumeSeen.Store(key, resumedAt)
 		return resumedAt
 	}
 	return appliedAt
+}
+
+// SetUnknownAnchorBoundDisabledForTest restores the pre-#2679 behaviour of
+// effectiveAnchor on an unknown removal time (the label anchor). Non-vacuity seam.
+func (e *Engine) SetUnknownAnchorBoundDisabledForTest(disabled bool) {
+	e.unknownAnchorBoundOff.Store(disabled)
+}
+
+// SetUnknownPauseFallbackDisabledForTest restores the pre-#2679 behaviour of
+// resumeAuthorised on an unknown pause time (resume). Non-vacuity seam.
+func (e *Engine) SetUnknownPauseFallbackDisabledForTest(disabled bool) {
+	e.unknownPauseFallbackOff.Store(disabled)
 }
