@@ -94,7 +94,7 @@ func IsForgeAnswer(err error) bool {
 	}
 	for _, sentinel := range []error{
 		ErrNotFound, ErrForbidden, ErrMethodNotAllowed, ErrConflict,
-		ErrUnprocessableEntity, ErrEventHistoryTooLarge, ErrDiffTooLarge, ErrRateLimited,
+		ErrUnprocessableEntity, ErrEventHistoryTooLarge, ErrLabelTimeUnknown, ErrDiffTooLarge, ErrRateLimited,
 	} {
 		if errors.Is(err, sentinel) {
 			return true
