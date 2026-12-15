@@ -84,7 +84,7 @@ func TestEffectiveAnchor_UnknownRemovalTime(t *testing.T) {
 	item := gh.ProjectItem{Number: 7, Repo: "owner/repo"}
 	applied := time.Now().Add(-5 * time.Hour)
 	window := 30 * time.Minute
-	key := ciBackstopKey("owner/repo", 7)
+	key := ciBackstopKey("owner/repo", 7) + "|test"
 
 	t.Run("not yet established inside the window: does not escalate", func(t *testing.T) {
 		eng := testEngineForMerge(t, unknownClient())
@@ -95,7 +95,8 @@ func TestEffectiveAnchor_UnknownRemovalTime(t *testing.T) {
 	})
 	t.Run("still unknown after one window: the label anchor, so it escalates", func(t *testing.T) {
 		eng := testEngineForMerge(t, unknownClient())
-		eng.anchorUnknownSince.Store(key, time.Now().Add(-window-time.Minute))
+		st := time.Now().Add(-window - time.Minute)
+		eng.anchorUnknownSince.Store(key, anchorUnknownEpisode{since: st, last: time.Now()})
 		if got := eng.effectiveAnchor(item, "owner", "repo", "t", "test", applied, window); !got.Equal(applied) {
 			t.Errorf("got %v, want the label anchor %v", got, applied)
 		}
@@ -104,10 +105,39 @@ func TestEffectiveAnchor_UnknownRemovalTime(t *testing.T) {
 		resumed := time.Now().Add(-time.Minute)
 		client := &mockGitHubClient{fetchLabelRemovedAtFn: removedAtFn(resumed, nil)}
 		eng := testEngineForMerge(t, client)
-		eng.anchorUnknownSince.Store(key, time.Now())
+		eng.anchorUnknownSince.Store(key, anchorUnknownEpisode{since: time.Now(), last: time.Now()})
 		eng.effectiveAnchor(item, "owner", "repo", "t", "test", applied, window)
 		if _, ok := eng.anchorUnknownSince.Load(key); ok {
 			t.Error("unknown clock not cleared by a successful read")
+		}
+	})
+	t.Run("clocks are per purpose: a long-window site's episode does not shorten another site's grace", func(t *testing.T) {
+		eng := testEngineForMerge(t, unknownClient())
+		old := time.Now().Add(-window - time.Minute)
+		// The 4h-window site began its episode long ago; the 30m site has none.
+		eng.anchorUnknownSince.Store(ciBackstopKey("owner/repo", 7)+"|backstop", anchorUnknownEpisode{since: old, last: time.Now()})
+		anchor := eng.effectiveAnchor(item, "owner", "repo", "t", "dwell", applied, window)
+		if time.Since(anchor) >= window {
+			t.Errorf("anchor %v escalated a site that has no episode of its own", anchor)
+		}
+	})
+	t.Run("a stale episode does not carry into a later pause", func(t *testing.T) {
+		eng := testEngineForMerge(t, unknownClient())
+		old := time.Now().Add(-3 * window)
+		eng.anchorUnknownSince.Store(key, anchorUnknownEpisode{since: old, last: old})
+		anchor := eng.effectiveAnchor(item, "owner", "repo", "t", "test", applied, window)
+		if time.Since(anchor) >= window {
+			t.Errorf("anchor %v inherited a stale episode", anchor)
+		}
+	})
+	t.Run("a label re-applied after the episode began restarts it", func(t *testing.T) {
+		eng := testEngineForMerge(t, unknownClient())
+		reapplied := time.Now().Add(-10 * time.Minute)
+		old := time.Now().Add(-window - time.Minute)
+		eng.anchorUnknownSince.Store(key, anchorUnknownEpisode{since: old, last: time.Now()})
+		anchor := eng.effectiveAnchor(item, "owner", "repo", "t", "test", reapplied, window)
+		if time.Since(anchor) >= window {
+			t.Errorf("anchor %v inherited an episode from before the label was re-applied", anchor)
 		}
 	})
 	t.Run("neutralised: the label anchor at once (non-vacuity)", func(t *testing.T) {

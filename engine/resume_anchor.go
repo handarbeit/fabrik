@@ -7,6 +7,10 @@ import (
 	gh "github.com/handarbeit/fabrik/github"
 )
 
+// anchorUnknownEpisode is one run of unknown removal-time reads for a (item,
+// purpose): when it began and when effectiveAnchor last consulted it.
+type anchorUnknownEpisode struct{ since, last time.Time }
+
 // effectiveAnchor returns the instant a label-anchored CI/merge-gate timeout
 // measures elapsed time from: the later of appliedAt (when the timeout's anchor
 // label was applied) and the item's latest fabrik:paused removal, so paused time
@@ -51,10 +55,23 @@ func (e *Engine) effectiveAnchor(item gh.ProjectItem, owner, repoName, logTag, p
 			// anchor as "not yet established" for one window from the first
 			// unknown, then fall back to the label anchor: it neither escalates
 			// early nor fails open into never escalating (#2059).
-			since, _ := e.anchorUnknownSince.LoadOrStore(key, time.Now())
-			if t, _ := since.(time.Time); time.Since(t) < window {
+			// The clock is per (item, purpose): each call site has its own window, so
+			// a shared clock would let a long-window site's first unknown shorten a
+			// short-window site's grace (or the reverse). An episode restarts when
+			// the label was re-applied after it began or when it was last consulted
+			// more than one window ago, so a later pause never inherits a stale one.
+			uk := key + "|" + purpose
+			now := time.Now()
+			ep := anchorUnknownEpisode{since: now, last: now}
+			if v, ok := e.anchorUnknownSince.Load(uk); ok {
+				if prev, _ := v.(anchorUnknownEpisode); !prev.since.Before(appliedAt) && now.Sub(prev.last) <= window {
+					ep = anchorUnknownEpisode{since: prev.since, last: now}
+				}
+			}
+			e.anchorUnknownSince.Store(uk, ep)
+			if now.Sub(ep.since) < window {
 				e.logf(item.Number, logTag, "%s removal time unknown for %s — treating the anchor as not yet established for %s\n", ciBackstopResumeLabel, purpose, window)
-				return t
+				return ep.since
 			}
 			e.logf(item.Number, logTag, "%s removal time still unknown for %s after %s — using the label anchor\n", ciBackstopResumeLabel, purpose, window)
 			return appliedAt
@@ -62,7 +79,7 @@ func (e *Engine) effectiveAnchor(item gh.ProjectItem, owner, repoName, logTag, p
 		e.logf(item.Number, logTag, "could not read %s removal time for %s (using the label anchor): %v\n", ciBackstopResumeLabel, purpose, err)
 		return appliedAt
 	}
-	e.anchorUnknownSince.Delete(key)
+	e.anchorUnknownSince.Delete(key + "|" + purpose)
 	if resumedAt.After(appliedAt) {
 		e.ciBackstopResumeSeen.Store(key, resumedAt)
 		return resumedAt
