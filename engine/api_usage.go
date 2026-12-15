@@ -362,6 +362,11 @@ func (e *Engine) apiUsageLogLine() string {
 		b.WriteString(seg)
 		b.WriteString("]")
 	}
+	if len(h.labelTime) > 0 {
+		b.WriteString(" label-time[")
+		b.WriteString(joinTop(countRows(h.labelTime, apiUsageTopN)))
+		b.WriteString("]")
+	}
 	return b.String()
 }
 

@@ -482,3 +482,36 @@ func TestLabelTimeReadsAttributedByReader(t *testing.T) {
 		t.Errorf("unattributed requests remain: %v", got)
 	}
 }
+
+// Inconsistent label-time reads (#2679, R5) reach fabrik_health.api_usage and
+// the hourly [api-usage] line, keyed by reader and outcome, without being
+// counted as requests.
+func TestAPIUsage_LabelTimeChecksReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/graphql"):
+			_, _ = w.Write([]byte(`{"data":{"repository":{"issue":{"timelineItems":{"nodes":[]}}},"rateLimit":{"cost":1}}}`))
+		case strings.HasSuffix(r.URL.Path, "/labels"):
+			_, _ = w.Write([]byte(`[{"name":"stage:Done:complete"}]`))
+		default:
+			_, _ = w.Write([]byte(`[]`)) // truncated: no event for the label
+		}
+	}))
+	defer srv.Close()
+	eng, _ := usageEngine(t, srv)
+	item := gh.ProjectItem{Number: 1, Repo: "owner/repo", Status: "Done", Labels: []string{"stage:Done:complete"}}
+	if _, err := eng.labelAppliedAt(item, "owner", "repo", "stage:Done:complete", readerArchiveDone); err == nil {
+		t.Fatal("want ErrLabelTimeUnknown from a truncated history")
+	}
+	res, err := eng.LocalAPIBackend().Health(localapi.HealthParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := res.APIUsage.LabelTimeChecks
+	if got[readerArchiveDone+"/inconsistent"] != 1 || got[readerArchiveDone+"/unknown"] != 1 || got[readerArchiveDone+"/graphql"] != 0 {
+		t.Fatalf("label_time_checks = %v", got)
+	}
+	if line := eng.apiUsageLogLine(); !strings.Contains(line, "label-time["+readerArchiveDone+"/inconsistent=1") {
+		t.Errorf("[api-usage] line lacks the label-time segment: %s", line)
+	}
+}
