@@ -1897,3 +1897,12 @@ classification from the real 422 status and message is covered at the `github/` 
 (`github/event_history_test.go`). `closedAt` is set when the sim closes an issue (`CloseIssue`,
 seeded closed state, a merged PR's auto-close) and by `SeedClosedAt`; `FetchIssue` reports it
 only while the issue is closed.
+
+## Truncated label-time history (#2679)
+
+GitHub can return a silently truncated issue event history under App auth, which the
+`github/` reader detects by comparing it with the issue's labels and a GraphQL timeline.
+The sim keeps no event log and sits above that layer, so it models only the consequence:
+`SeedLabelTimeUnknown` makes `FetchLabelAppliedAt` and `FetchLabelRemovedAt` fail for one
+label with an error matching `gh.ErrLabelTimeUnknown`. The detection, the GraphQL second
+source and the memo are proved in `github/label_time_consistency_test.go` over `httptest`.

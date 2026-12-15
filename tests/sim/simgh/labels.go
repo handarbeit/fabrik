@@ -166,6 +166,9 @@ func (s *Sim) FetchLabelAppliedAt(owner, repo string, issueNumber int, labelName
 	if iss.eventHistoryTooLarge {
 		return time.Time{}, fmt.Errorf("fetching issue events for #%d: %w: %w", issueNumber, gh.ErrEventHistoryTooLarge, gh.ErrUnprocessableEntity)
 	}
+	if iss.labelTimeUnknown[labelName] {
+		return time.Time{}, labelTimeUnknownErr("applied", labelName, issueNumber)
+	}
 	return iss.labelAppliedAt[labelName], nil
 }
 
@@ -180,6 +183,9 @@ func (s *Sim) FetchLabelRemovedAt(owner, repo string, issueNumber int, labelName
 	iss, err := s.issueLocked(owner, repo, issueNumber)
 	if err != nil {
 		return time.Time{}, err
+	}
+	if iss.labelTimeUnknown[labelName] {
+		return time.Time{}, labelTimeUnknownErr("removed", labelName, issueNumber)
 	}
 	var latest time.Time
 	for _, ev := range iss.labelEvents {

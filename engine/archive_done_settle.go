@@ -308,8 +308,19 @@ func (e *Engine) archiveEligibleAt(owner, repo, repoStr string, item gh.ProjectI
 	appliedAt, err := e.labelTimeClient(readerArchiveDone).FetchLabelAppliedAt(owner, repo, item.Number, completeLabel)
 	if err != nil {
 		poll.errs++
-		if errors.Is(err, gh.ErrEventHistoryTooLarge) && !e.archiveClosedAtFallbackOff.Load() {
-			if at, ok := e.archiveClosedAtFallback(owner, repo, repoStr, item, key); ok {
+		// Two triggers share one fallback: the issue-events endpoint refusing a
+		// history over 10,000 events (#2677) and a truncated history the
+		// consistency check could not settle (#2679, ADR 2679). Both mean the
+		// label time can never be read for this item.
+		cause := ""
+		switch {
+		case errors.Is(err, gh.ErrEventHistoryTooLarge):
+			cause = "event history too large"
+		case errors.Is(err, gh.ErrLabelTimeUnknown):
+			cause = "label time unknown (event history truncated)"
+		}
+		if cause != "" && !e.archiveClosedAtFallbackOff.Load() {
+			if at, ok := e.archiveClosedAtFallback(owner, repo, repoStr, item, key, cause); ok {
 				poll.fallback++
 				return at, true
 			}
@@ -350,13 +361,14 @@ func (e *Engine) archiveEligibleAt(owner, repo, repoStr string, item gh.ProjectI
 
 // archiveClosedAtFallback anchors the archive grace period on the issue's closed
 // time when its event history is too large for the label-time read (#2677, ADR
-// 2677). Called only after FetchLabelAppliedAt returned ErrEventHistoryTooLarge.
+// 2677; extended to ErrLabelTimeUnknown by #2679, ADR 2679). Called only after
+// FetchLabelAppliedAt returned one of those errors; cause names which.
 // It requires the board to show the item closed (so an open item costs no read)
 // and a live FetchIssue to confirm State == "closed" with a non-zero closed_at;
 // anything else returns false and the caller keeps today's hold. The result is
 // cached in the Store and memo exactly like a found label time, so the issue is
 // read at most once and the log line appears once per engine lifetime.
-func (e *Engine) archiveClosedAtFallback(owner, repo, repoStr string, item gh.ProjectItem, key string) (time.Time, bool) {
+func (e *Engine) archiveClosedAtFallback(owner, repo, repoStr string, item gh.ProjectItem, key, cause string) (time.Time, bool) {
 	if !item.IsClosed {
 		return time.Time{}, false
 	}
@@ -368,7 +380,7 @@ func (e *Engine) archiveClosedAtFallback(owner, repo, repoStr string, item gh.Pr
 	if issue == nil || issue.State != "closed" || issue.ClosedAt.IsZero() {
 		return time.Time{}, false
 	}
-	e.logf(item.Number, "archive", "archive-done: event history unreadable for %s — using closedAt %s\n", key, issue.ClosedAt.UTC().Format(time.RFC3339))
+	e.logf(item.Number, "archive", "archive-done: event history unreadable for %s — using closedAt %s (%s)\n", key, issue.ClosedAt.UTC().Format(time.RFC3339), cause)
 
 	eligibleAt := issue.ClosedAt.Add(e.cfg.ArchiveAfter)
 	e.store.Apply(itemstate.CooldownRecorded{

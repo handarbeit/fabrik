@@ -361,6 +361,7 @@ func cloneIssueRecord(i *issueRecord) *issueRecord {
 
 		closedAt:             i.closedAt,
 		eventHistoryTooLarge: i.eventHistoryTooLarge,
+		labelTimeUnknown:     cloneBoolMap(i.labelTimeUnknown),
 	}
 	for k, v := range i.labelAppliedAt {
 		out.labelAppliedAt[k] = v
@@ -674,6 +675,7 @@ var snapshotFieldRegistry = map[string]map[string]fieldDisposition{
 		"updatedAt":            fieldCopied,
 		"closedAt":             fieldCopied,
 		"eventHistoryTooLarge": fieldCopied,
+		"labelTimeUnknown":     fieldCopied,
 	},
 	"prRecord": {
 		"number":                  fieldCopied,
@@ -760,4 +762,15 @@ var snapshotRegisteredTypes = map[string]reflect.Type{
 	"commentRecord": reflect.TypeOf(commentRecord{}),
 	"projectState":  reflect.TypeOf(projectState{}),
 	"itemState":     reflect.TypeOf(itemState{}),
+}
+
+func cloneBoolMap(m map[string]bool) map[string]bool {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }

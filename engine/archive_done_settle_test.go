@@ -708,3 +708,65 @@ func TestArchiveScan_EventHistoryTooLarge_IneligibleItemsKeepTodaysBehaviour(t *
 		}
 	}
 }
+
+func unknownLabelTimeErr() error {
+	return fmt.Errorf("applied time of %q on o/r#1: %w", "stage:Done:complete", gh.ErrLabelTimeUnknown)
+}
+
+// #2679, R4: an unknown label time on a closed Done item anchors on closedAt,
+// through the same fallback as the too-large history, and says which trigger.
+func TestArchiveScan_LabelTimeUnknown_ArchivesFromClosedAtAfterGraceOnly(t *testing.T) {
+	eng, client, _ := fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-time.Hour)}, nil, unknownLabelTimeErr())
+	eng.settleArchiveDoneItems(closedArchiveBoard(60, true))
+	if len(client.archiveProjectItemCalls) != 0 {
+		t.Fatalf("archived inside the grace period")
+	}
+
+	eng, client, reads := fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-25 * time.Hour)}, nil, unknownLabelTimeErr())
+	lines := archiveLogCapture(eng)
+	for i := 0; i < 3; i++ {
+		eng.settleArchiveDoneItems(closedArchiveBoard(61, true))
+	}
+	if len(client.archiveProjectItemCalls) == 0 {
+		t.Fatalf("not archived after closedAt+ArchiveAfter")
+	}
+	if *reads != 1 {
+		t.Errorf("FetchIssue reads = %d, want 1", *reads)
+	}
+	if n := countContaining(lines(), "using closedAt"); n != 1 {
+		t.Errorf("fallback line logged %d times, want 1", n)
+	}
+	if n := countContaining(lines(), "label time unknown"); n != 1 {
+		t.Errorf("fallback line does not name the unknown trigger")
+	}
+}
+
+func TestArchiveScan_LabelTimeUnknown_NeutralisedLeavesItemUnarchived(t *testing.T) {
+	eng, client, reads := fallbackEngine(t, &gh.IssueData{State: "closed", ClosedAt: time.Now().Add(-25 * time.Hour)}, nil, unknownLabelTimeErr())
+	defer eng.SetArchiveClosedAtFallbackDisabledForTest()()
+	eng.settleArchiveDoneItems(closedArchiveBoard(62, true))
+	if len(client.archiveProjectItemCalls) != 0 || *reads != 0 {
+		t.Fatalf("archived=%d issueReads=%d with the fallback neutralised", len(client.archiveProjectItemCalls), *reads)
+	}
+}
+
+// An open, a not-closed or a closedAt-less item is never archived on an
+// unknown label time: it keeps the hold.
+func TestArchiveScan_LabelTimeUnknown_IneligibleItemsAreHeld(t *testing.T) {
+	old := time.Now().Add(-25 * time.Hour)
+	cases := map[string]struct {
+		board *gh.ProjectBoard
+		issue *gh.IssueData
+	}{
+		"board shows open": {closedArchiveBoard(63, false), &gh.IssueData{State: "closed", ClosedAt: old}},
+		"live state open":  {closedArchiveBoard(63, true), &gh.IssueData{State: "open", ClosedAt: old}},
+		"zero closedAt":    {closedArchiveBoard(63, true), &gh.IssueData{State: "closed"}},
+	}
+	for name, tc := range cases {
+		eng, client, _ := fallbackEngine(t, tc.issue, nil, unknownLabelTimeErr())
+		eng.settleArchiveDoneItems(tc.board)
+		if len(client.archiveProjectItemCalls) != 0 {
+			t.Errorf("%s: archived on an unknown label time", name)
+		}
+	}
+}
