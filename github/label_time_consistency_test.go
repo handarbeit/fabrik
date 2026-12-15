@@ -186,17 +186,28 @@ func TestLabelTime_UnknownMemoExpires(t *testing.T) {
 	}
 }
 
-// A failed second source is unknown and is not memoised.
-func TestLabelTime_GraphQLFailure_UnknownNotMemoised(t *testing.T) {
+// A failed second source is unknown and is memoised only for the shorter
+// error TTL, so a persistently failing item does not re-pay the three reads on
+// every poll and a recovered source is retried soon.
+func TestLabelTime_GraphQLFailure_UnknownMemoisedBriefly(t *testing.T) {
 	ts, c := newTruncServer(t, []string{"[]"}, `[{"name":"stage:Done:complete"}]`, `{"message":"boom"}`)
 	ts.gqlStatus = 502
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	c.SetLabelTimeClockForTest(func() time.Time { return now })
 	for i := 0; i < 2; i++ {
 		if _, err := c.FetchLabelAppliedAt("o", "r", 1, doneLabel); !errors.Is(err, ErrLabelTimeUnknown) {
 			t.Fatalf("call %d err = %v", i, err)
 		}
 	}
+	if _, _, g := ts.counts(); g != 1 {
+		t.Errorf("graphql calls = %d, want 1 (the repeat is memoised)", g)
+	}
+	now = now.Add(labelUnknownErrMemoTTL + time.Second)
+	if _, err := c.FetchLabelAppliedAt("o", "r", 1, doneLabel); !errors.Is(err, ErrLabelTimeUnknown) {
+		t.Fatal(err)
+	}
 	if _, _, g := ts.counts(); g != 2 {
-		t.Errorf("graphql calls = %d, want 2 (a failure is not memoised)", g)
+		t.Errorf("graphql calls after the error TTL = %d, want 2", g)
 	}
 }
 

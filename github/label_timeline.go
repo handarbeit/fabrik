@@ -37,8 +37,13 @@ const (
 	// so a persistently truncated issue does not re-pay a presence read and a
 	// GraphQL point on every poll. Only the safe answer is memoised.
 	labelUnknownMemoTTL = 5 * time.Minute
-	labelUnknownMemoMax = 4096
-	labelEpisodeMax     = 4096
+	// labelUnknownErrMemoTTL is the shorter memo for an unknown reached because
+	// the second source itself failed (a transient error, or an issue number the
+	// issue query does not resolve, such as a pull request): the answer is still
+	// the safe one, but a recovered source should be tried again soon.
+	labelUnknownErrMemoTTL = time.Minute
+	labelUnknownMemoMax    = 4096
+	labelEpisodeMax        = 4096
 )
 
 // labelHistory is the newest labeled and unlabeled event time seen for one
@@ -208,7 +213,7 @@ func (c *Client) unknownMemoHit(key string) bool {
 	return true
 }
 
-func (c *Client) rememberUnknown(key string) {
+func (c *Client) rememberUnknown(key string, ttl time.Duration) {
 	if c.labelUnknownMemoDisabled.Load() {
 		return
 	}
@@ -218,7 +223,7 @@ func (c *Client) rememberUnknown(key string) {
 	if s.unknown == nil || len(s.unknown) >= labelUnknownMemoMax {
 		s.unknown = make(map[string]time.Time)
 	}
-	s.unknown[key] = c.labelTimeNow().Add(labelUnknownMemoTTL)
+	s.unknown[key] = c.labelTimeNow().Add(ttl)
 }
 
 // endEpisode closes the key's episode after a consistent read, and drops any
@@ -282,7 +287,12 @@ func (c *Client) resolveInconsistentLabelTime(owner, repo string, issueNumber in
 	}
 	c.countLabelTime(LabelTimeUnknown)
 	if gerr == nil {
-		c.rememberUnknown(key)
+		c.rememberUnknown(key, labelUnknownMemoTTL)
+	} else {
+		// A failed or unresolvable second source is memoised too, for a shorter
+		// time, so a persistently failing item does not repeat the events read,
+		// the presence read and the GraphQL request on every poll.
+		c.rememberUnknown(key, labelUnknownErrMemoTTL)
 	}
 	if first {
 		logf(issueNumber, "label-time", "reader %s: %s time of %q on %s/%s#%d contradicted the issue's labels and the GraphQL timeline could not settle it; time is unknown\n",
