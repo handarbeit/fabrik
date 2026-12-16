@@ -36,7 +36,7 @@ wall-time kills, waiting for an event no headless stage can use. This is the `Sc
    schema and never reach `permission_denials`. This one is offered and refused, so it appears there. ADR 1365's
    statement that `--disallowedTools` only operates on whole tool names is amended accordingly. To keep a harmless
    refusal from looking like a mode/allowlist problem, `classifyToolsDenied` skips denials whose Bash command is
-   `gh event listen` (`isGHEventListenDenial`: tolerates `cd … &&`, `NAME=value`, `env` and an absolute `gh` path).
+   `gh event listen` (`isGHEventListenDenial`: the command line is split at `&&`, `||`, `;`, `|` and newlines and any one simple command matches, tolerating `NAME=value`, `env`, `timeout [-s SIG] DURATION`, `time`, `nohup`, `nice` and an absolute `gh` path; the CLI's compound-command denial of these forms was not re-verified, so the classifier errs towards skipping. A listen hidden in `bash -c '…'` is not recognised and stays an ordinary denial, as it is not denied by the rule either).
    Otherwise a worker that tried it and did not finish would get `fabrik:tools-denied`, a misleading remediation
    comment and up to `MaxToolsDeniedRetries` exempt retries. Every other denial classifies as before.
 4. **Keep `CLAUDECODE`/`AI_AGENT` in the worker environment (no removal sentinels).** Claude Code injects both into

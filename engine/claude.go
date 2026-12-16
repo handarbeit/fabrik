@@ -304,41 +304,58 @@ func classifyToolsDenied(resp claudeResponse) (toolNames []string, denials []too
 	return toolNames, denials, true
 }
 
-// isGHEventListenDenial reports whether a denied Bash command is `gh event
+// ghEventListenSegmentSplitRE splits a shell command line into its simple
+// commands at the separators the CLI's permission matcher also splits on.
+var ghEventListenSegmentSplitRE = regexp.MustCompile(`&&|\|\||[;|\n]`)
+
+// isGHEventListenDenial reports whether a denied Bash command runs `gh event
 // listen`, the command the engine denies unconditionally (disallowedTools,
-// #2682). It tolerates the shapes the CLI's prefix rule also matches: leading
-// `cd <dir> &&` segments, VAR=value assignments, `env`, and an absolute path to
-// gh. Anything it does not recognise stays an ordinary denial.
+// #2682). The command line is split into simple commands at `&&`, `||`, `;`,
+// `|` and newlines, and it matches when any one of them is `gh event listen`
+// after tolerating the shapes the CLI's prefix rule also matches: `cd <dir>`
+// segments (separate simple commands), VAR=value assignments, `env`, the
+// `timeout <duration>`, `time`, `nohup` and `nice` wrappers, and an absolute
+// path to gh. A listen that is only quoted inside another command (`bash -c`,
+// `echo "…"`) is not recognised unless the quote contains a separator, and
+// anything else unrecognised stays an ordinary denial.
 func isGHEventListenDenial(command string) bool {
-	command = strings.TrimSpace(command)
-	for {
-		i := strings.Index(command, "&&")
-		if i < 0 {
-			break
+	for _, seg := range ghEventListenSegmentSplitRE.Split(command, -1) {
+		if isGHEventListenSegment(seg) {
+			return true
 		}
-		head := strings.Fields(command[:i])
-		if len(head) == 0 || head[0] != "cd" {
-			break
-		}
-		command = strings.TrimSpace(command[i+2:])
 	}
-	fields := strings.Fields(command)
+	return false
+}
+
+// isGHEventListenSegment reports whether one simple command is `gh event
+// listen` behind any number of tolerated prefixes.
+func isGHEventListenSegment(segment string) bool {
+	fields := strings.Fields(segment)
 	for len(fields) > 0 {
 		f := fields[0]
-		if f == "env" || isEnvAssignment(f) {
+		switch {
+		case f == "env" || f == "time" || f == "nohup" || f == "nice" || isEnvAssignment(f):
 			fields = fields[1:]
-			continue
+		case f == "timeout" && len(fields) > 1:
+			// timeout [flags] DURATION cmd: drop flags and the duration.
+			fields = fields[1:]
+			for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
+				takesValue := fields[0] == "-s" || fields[0] == "-k"
+				fields = fields[1:]
+				if takesValue && len(fields) > 0 {
+					fields = fields[1:]
+				}
+			}
+			if len(fields) > 0 {
+				fields = fields[1:]
+			}
+		default:
+			return len(fields) >= 3 &&
+				(f == "gh" || strings.HasSuffix(f, "/gh")) &&
+				fields[1] == "event" && fields[2] == "listen"
 		}
-		break
 	}
-	if len(fields) < 3 {
-		return false
-	}
-	bin := fields[0]
-	if bin != "gh" && !strings.HasSuffix(bin, "/gh") {
-		return false
-	}
-	return fields[1] == "event" && fields[2] == "listen"
+	return false
 }
 
 // isEnvAssignment reports whether f looks like a shell NAME=value word.

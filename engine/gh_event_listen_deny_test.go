@@ -128,6 +128,14 @@ func TestIsGHEventListenDenial(t *testing.T) {
 		"FOO=1 BAR=2 env gh event listen",
 		"/opt/homebrew/bin/gh event listen",
 		"/x/.fabrik/state/gh-shim/gh event listen",
+		"gh pr view 1 && gh event listen --timeout 8m",
+		"gh event listen | head -1",
+		"gh pr view 1; gh event listen",
+		"gh pr view 1 || gh event listen",
+		"timeout 60 gh event listen --resource y",
+		"timeout -s KILL 60 gh event listen",
+		"nohup gh event listen",
+		"gh pr view 1\ngh event listen",
 	}
 	no := []string{
 		"",
@@ -139,6 +147,10 @@ func TestIsGHEventListenDenial(t *testing.T) {
 		"cd /tmp && git status",
 		"ghx event listen",
 		"npm run gh event listen",
+		"gh pr view 1 && gh event subscription list",
+		"cd /tmp | git status",
+		"timeout 60 git fetch",
+		"timeout",
 	}
 	for _, c := range yes {
 		if !isGHEventListenDenial(c) {
