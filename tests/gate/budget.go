@@ -29,12 +29,11 @@ import (
 // distinguishable from an ordinary gh error in the log.
 func (g *Gate) GraphQLBudgetRemaining(ctx context.Context, token string) (remaining int, stderr string, err error) {
 	var so, se syncBuf
-	c := Cmd{
-		Name: "gh", Args: []string{"api", "graphql", "-f", "query=query { rateLimit { remaining } }", "--jq", ".data.rateLimit.remaining"},
-		Env:    withEnv(g.Env, "GH_TOKEN="+token),
+	c := ghCmd(g.Env, token, Cmd{
+		Args:   []string{"api", "graphql", "-f", "query=query { rateLimit { remaining } }", "--jq", ".data.rateLimit.remaining"},
 		Stdout: &so, Stderr: &se,
 		Session: true, Timeout: g.Cfg.GHAPITimeout, Grace: g.Cfg.KillGrace,
-	}
+	})
 	res := g.Exec.Run(ctx, c)
 	stderr = se.String()
 	if res.TimedOut {
