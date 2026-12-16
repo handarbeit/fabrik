@@ -284,6 +284,12 @@ func classifyToolsDenied(resp claudeResponse) (toolNames []string, denials []too
 		command := ""
 		if d.ToolName == "Bash" {
 			command = decodeToolCommand(d.ToolInput)
+			// A refused `gh event listen` is the engine's own deny rule doing
+			// its job (#2682), not a mode/allowlist problem an operator can fix:
+			// it must not start a tools-denied episode.
+			if isGHEventListenDenial(command) {
+				continue
+			}
 		}
 		denials = append(denials, toolDenial{ToolName: d.ToolName, Command: command, Path: decodeToolPath(d.ToolName, d.ToolInput)})
 		if seen[d.ToolName] {
@@ -296,6 +302,58 @@ func classifyToolsDenied(resp claudeResponse) (toolNames []string, denials []too
 		return nil, nil, false
 	}
 	return toolNames, denials, true
+}
+
+// isGHEventListenDenial reports whether a denied Bash command is `gh event
+// listen`, the command the engine denies unconditionally (disallowedTools,
+// #2682). It tolerates the shapes the CLI's prefix rule also matches: leading
+// `cd <dir> &&` segments, VAR=value assignments, `env`, and an absolute path to
+// gh. Anything it does not recognise stays an ordinary denial.
+func isGHEventListenDenial(command string) bool {
+	command = strings.TrimSpace(command)
+	for {
+		i := strings.Index(command, "&&")
+		if i < 0 {
+			break
+		}
+		head := strings.Fields(command[:i])
+		if len(head) == 0 || head[0] != "cd" {
+			break
+		}
+		command = strings.TrimSpace(command[i+2:])
+	}
+	fields := strings.Fields(command)
+	for len(fields) > 0 {
+		f := fields[0]
+		if f == "env" || isEnvAssignment(f) {
+			fields = fields[1:]
+			continue
+		}
+		break
+	}
+	if len(fields) < 3 {
+		return false
+	}
+	bin := fields[0]
+	if bin != "gh" && !strings.HasSuffix(bin, "/gh") {
+		return false
+	}
+	return fields[1] == "event" && fields[2] == "listen"
+}
+
+// isEnvAssignment reports whether f looks like a shell NAME=value word.
+func isEnvAssignment(f string) bool {
+	i := strings.Index(f, "=")
+	if i <= 0 {
+		return false
+	}
+	for j, r := range f[:i] {
+		isAlpha := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !isAlpha && !(j > 0 && r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // toolsDeniedCommandMaxLen/HeadLen/TailLen size sanitizeToolsDeniedCommand's
@@ -391,12 +449,18 @@ var defaultAllowedTools = []string{
 	"Bash(date:*)",
 }
 
-// disallowedTools lists harness tools that must never reach a headless Fabrik
-// stage worker, regardless of stage config or the unrestricted/dontAsk split.
-// Unlike --allowedTools (a call-time permission filter that does not prevent a
-// tool from being offered or invoked — see #1372 and #1365), --disallowedTools
-// is a construction-time exclusion: the tool is absent from the schema Claude
-// is given, so there is no permission check to reason around or bypass.
+// disallowedTools lists tools and commands that must never reach a headless
+// Fabrik stage worker, regardless of stage config or the unrestricted/dontAsk
+// split. Unlike --allowedTools (a call-time permission filter that does not
+// prevent a tool from being offered or invoked — see #1372 and #1365), an
+// entry here is either:
+//   - a bare harness tool name (ScheduleWakeup, Workflow, Monitor,
+//     CronCreate): a construction-time exclusion — the tool is absent from the
+//     schema Claude is given, so there is no permission check to bypass; or
+//   - a Bash(<prefix>:*) permission rule (gh event listen, #2682): a runtime
+//     denial. The tool stays offered, the call is refused when attempted (also
+//     under --dangerously-skip-permissions) and the refusal is reported in
+//     permission_denials — see isGHEventListenDenial.
 var disallowedTools = []string{
 	// ScheduleWakeup promises cross-turn resumption via a scheduled wakeup.
 	// A headless Fabrik stage has no scheduler to deliver that wakeup: the
@@ -422,6 +486,14 @@ var disallowedTools = []string{
 	// instead of one-shot. A headless stage is never later idle to receive
 	// the fire, so the promised delivery can never happen. See #1558.
 	"CronCreate",
+	// gh 2.105.0+ prints an agent hint on stderr after PR commands whenever
+	// CLAUDECODE or AI_AGENT is set (Claude Code re-injects both into every
+	// Bash child, so they cannot be removed), telling the model to run
+	// `gh event listen`, which blocks until a PR event arrives. A headless
+	// stage cannot use a future event — it only holds a slot idle. Same class
+	// as ScheduleWakeup/Monitor, reached through Bash. Prefix match only:
+	// `bash -c '...'` and scripts are not covered. See #2682, ADR 2682.
+	"Bash(gh event listen:*)",
 }
 
 // CheckBlockedOnInput reports whether output contains the FABRIK_BLOCKED_ON_INPUT marker.
