@@ -358,7 +358,7 @@ Context files are available in .fabrik-context/
 --plugin-dir <absolute-path-of-each-configured-plugin_dirs-entry>  (zero or more, in configured order; ADR 2136)
 --output-format json
 --verbose
---disallowedTools <tool> ...  (always: ScheduleWakeup, Workflow, Monitor, CronCreate — see below)
+--disallowedTools <tool> ...  (always: ScheduleWakeup, Workflow, Monitor, CronCreate, Bash(gh event listen:*) — see below)
 --resume <sessionID>          (if retry)
 --model <override>            (if label or stage config)
 --max-turns <N>               (if configured)
@@ -368,7 +368,7 @@ Context files are available in .fabrik-context/
 
 **Skill name in the prompt (ADR 2137).** The skill the prompt tells the worker to follow is the fully-qualified `<plugin>:<skill>` name. Before the invocation (after the suspension and `apiKeyHelper` gates, ahead of the toolchain check and `InvokeOptions`), `runInvocationWithExtension` resolves the stage's `skill` against the plugins loaded for the worker — the same directories the `--plugin-dir` arguments above name — into a copy of the stage; comment review, CI-fix and rebase do the same for `comment_skill` in `processCommentsClassified`. A bare name is qualified to the loaded plugin that provides it; a reference no loaded plugin provides is refused before a worker is spawned (no retry consumed, `fabrik:skill-unresolved`). See `docs/state-machine.md` §7.18.
 
-`--disallowedTools` is emitted unconditionally, outside the `--dangerously-skip-permissions`/`--permission-mode dontAsk` branch, so it applies on both invocation paths — it is a construction-time exclusion from the tool schema Claude is offered, not a call-time permission check like `--allowedTools`. `ScheduleWakeup`, `Workflow`, `Monitor`, and `CronCreate` are suppressed because each promises delivery to a future turn, session, or external callback a headless stage cannot receive — the membership test and full sweep (adds and rejects) are recorded in ADR-1365's #1558 amendment (see `disallowedTools` in `engine/claude.go`). `Agent` is deliberately not suppressed — subagents complete within the parent turn.
+`--disallowedTools` is emitted unconditionally, outside the `--dangerously-skip-permissions`/`--permission-mode dontAsk` branch, so it applies on both invocation paths — the four harness tools are a construction-time exclusion from the tool schema Claude is offered, not a call-time permission check like `--allowedTools`; `Bash(gh event listen:*)` is a runtime denial that holds under both permission modes and is reported in `permission_denials` (the tools-denied classifier ignores it). `ScheduleWakeup`, `Workflow`, `Monitor`, and `CronCreate` are suppressed because each promises delivery to a future turn, session, or external callback a headless stage cannot receive — the membership test and full sweep (adds and rejects) are recorded in ADR-1365's #1558 amendment (see `disallowedTools` in `engine/claude.go`). `gh event listen` (the command `gh` 2.105.0's agent hint tells the model to run) blocks until a PR event arrives and is denied for the same reason (ADR 2682; `bash -c` is not covered). `Agent` is deliberately not suppressed — subagents complete within the parent turn.
 
 ### Worker Session Naming (`--name`)
 

@@ -208,3 +208,10 @@ not on any probe reproducing its reachability.
   superseded by, this amendment.
 - #1523 — the tools-denied exemption mechanism whose spurious firing on `Monitor` this amendment
   removes at the source.
+
+## Amendment (2026-12-16, #2682): `--disallowedTools` also accepts permission rules
+
+`--disallowedTools` is not limited to whole tool names: it also takes `Bash(<prefix>:*)` rules, verified to
+hold under `--permission-mode dontAsk` and `--dangerously-skip-permissions`. Such an entry is a runtime denial,
+not a schema exclusion, so it appears in `permission_denials`. `Bash(gh event listen:*)` was added this way. See
+ADR 2682 for the evidence, the residual `bash -c` gap and the tools-denied classifier exemption.

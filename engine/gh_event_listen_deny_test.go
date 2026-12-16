@@ -183,3 +183,13 @@ func TestClassifyToolsDenied_IgnoresGHEventListen(t *testing.T) {
 		}
 	})
 }
+
+// A result whose only permission denial is a refused gh event listen is an
+// ordinary result: interpretClaudeResult yields no ToolsDeniedError.
+func TestInterpretClaudeResult_GHEventListenDenialIsNotToolsDenied(t *testing.T) {
+	raw := `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s1","num_turns":2,"total_cost_usd":0.001,"permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"gh event listen --resource x --timeout 8m"}}]}`
+	_, _, _, err := interpretClaudeResult(context.Background(), 1, []byte(raw), nil, false, t.TempDir()+"/sess", t.TempDir(), "", 2, -1)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+}
