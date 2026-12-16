@@ -249,8 +249,18 @@ func (e *Engine) reclaimOrphanedLock(en lockOrphanEntry, now time.Time, grace ti
 	// young label restarts the clock. A failed read proceeds on the in-memory clock.
 	if en.label == "fabrik:editing" {
 		// live-read-audited: the label's event time is the only owner-less evidence against another instance's live pass
-		if at, aerr := e.labelTimeClient(readerLockOrphan).FetchLabelAppliedAt(owner, repoName, en.number, en.label); aerr == nil && !at.IsZero() && !at.After(now) && now.Sub(at) < grace {
+		at, aerr := e.labelTimeClient(readerLockOrphan).FetchLabelAppliedAt(owner, repoName, en.number, en.label)
+		if aerr == nil && !at.IsZero() && !at.After(now) && now.Sub(at) < grace {
 			e.lockOrphans.setSince(en.repo, en.number, en.label, at)
+			return
+		}
+		// A truncated event history (#2679, ADR 2679) leaves the label's age
+		// unknown, so another instance's live pass cannot be ruled out. Hold the
+		// reclaim until the in-memory clock shows twice the grace, then proceed.
+		if errors.Is(aerr, gh.ErrLabelTimeUnknown) && !e.lockOrphanUnknownHoldOff.Load() && now.Sub(en.since) < 2*grace {
+			if e.lockOrphans.noteFailure(en.repo, en.number, en.label, now) {
+				e.logf(en.number, "lock-reclaim", "age of %s unknown (event history truncated) — holding the reclaim until %s of orphan time (#2679)\n", en.label, 2*grace)
+			}
 			return
 		}
 	}
@@ -279,4 +289,10 @@ func (e *Engine) SetLockOrphanReclaimDisabledForTest(disabled bool) {
 // SetLockOrphanGraceForTest overrides the grace period (0 restores the default).
 func (e *Engine) SetLockOrphanGraceForTest(d time.Duration) {
 	e.lockOrphanGraceOverride.Store(int64(d))
+}
+
+// SetLockOrphanUnknownHoldDisabledForTest restores the pre-#2679 behaviour: an
+// unknown label age proceeds to reclaim on the in-memory clock. Non-vacuity seam.
+func (e *Engine) SetLockOrphanUnknownHoldDisabledForTest(disabled bool) {
+	e.lockOrphanUnknownHoldOff.Store(disabled)
 }

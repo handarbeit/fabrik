@@ -35,6 +35,7 @@ func TestIsTransportError(t *testing.T) {
 		{"rate limit", &RateLimitError{}, false},
 		{"canceled", fmt.Errorf("executing request: %w", &url.Error{Op: "Get", Err: context.Canceled}), false},
 		{"graphql", &GraphQLError{Message: "boom"}, false},
+		{"label time unknown", fmt.Errorf("fetching label time: %w", ErrLabelTimeUnknown), false},
 	}
 	for _, tc := range cases {
 		if got := IsTransportError(tc.err); got != tc.want {
@@ -56,6 +57,7 @@ func TestIsForgeAnswer(t *testing.T) {
 		{"403", &forbiddenError{msg: "GitHub API returned 403: x"}, true},
 		{"rate limit", &RateLimitError{}, true},
 		{"graphql", &GraphQLError{Message: "boom"}, true},
+		{"label time unknown", fmt.Errorf("fetching label time: %w", ErrLabelTimeUnknown), true},
 		{"404 text", errors.New("GitHub API returned 404: Not Found"), true},
 		{"graphql text", errors.New("GraphQL error: API rate limit already exceeded"), true},
 		{"502 typed", &StatusError{Code: 502, msg: "GitHub API returned 502: bad"}, false},

@@ -62,7 +62,19 @@ func TestSeedLabels_LogAndContinue(t *testing.T) {
 // any page past the end is empty.
 func labelEventsServer(t *testing.T, pages []string, hits *int32) *httptest.Server {
 	t.Helper()
+	return labelEventsServerWithLabels(t, pages, hits, "[]")
+}
+
+// labelEventsServerWithLabels also serves the issue's current labels (the
+// presence read of the #2679 consistency check) from labelsBody. Events-page
+// hits are counted in hits; labels reads are not.
+func labelEventsServerWithLabels(t *testing.T, pages []string, hits *int32, labelsBody string) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/labels") {
+			w.Write([]byte(labelsBody))
+			return
+		}
 		if hits != nil {
 			atomic.AddInt32(hits, 1)
 		}
@@ -114,9 +126,10 @@ func TestFetchLabelRemovedAt_LatestUnlabeledAcrossPages(t *testing.T) {
 }
 
 func TestFetchLabelRemovedAt_AbsentIsZeroNoError(t *testing.T) {
-	srv := labelEventsServer(t, []string{
+	// The label is still on the issue, so a removed-at of zero is legitimate.
+	srv := labelEventsServerWithLabels(t, []string{
 		`[{"event":"labeled","created_at":"2026-10-05T10:00:00Z","label":{"name":"fabrik:paused"}}]`,
-	}, nil)
+	}, nil, `[{"name":"fabrik:paused"}]`)
 	c := NewClientWithBaseURL("token", srv.URL)
 
 	got, err := c.FetchLabelRemovedAt("o", "r", 1, "fabrik:paused")

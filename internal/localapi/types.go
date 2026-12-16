@@ -488,6 +488,12 @@ type APIUsageHealth struct {
 	// Polls reports the poll loop's activity in the same window, so requests per
 	// poll can be computed (requests / polls).
 	Polls APIUsagePolls `json:"polls"`
+	// LabelTimeChecks counts label-time reads whose answer contradicted the
+	// issue's current labels (a truncated event history, #2679, ADR 2679), keyed
+	// "<reader>/<outcome>": inconsistent (every such read), graphql (settled by
+	// the GraphQL timeline) and unknown (neither source could settle it). Not a
+	// request count. Omitted when empty.
+	LabelTimeChecks map[string]int64 `json:"label_time_checks,omitempty"`
 }
 
 // APIUsageAPI is one API's totals and top rows.

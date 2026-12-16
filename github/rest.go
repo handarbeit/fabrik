@@ -102,6 +102,14 @@ func isDiffTooLarge(body []byte) bool {
 // unaffected; every other 422 matches only ErrUnprocessableEntity.
 var ErrEventHistoryTooLarge = errors.New("issue event history too large")
 
+// ErrLabelTimeUnknown is returned by FetchLabelAppliedAt/FetchLabelRemovedAt
+// when the issue's event history contradicts the labels the issue carries (a
+// silently truncated history, #2679, ADR 2679) and the second source cannot
+// settle it. It means "the time could not be established": never a zero time
+// and never an older one. It is a verdict from a reachable forge, not a
+// transport failure.
+var ErrLabelTimeUnknown = errors.New("label time unknown: issue event history is inconsistent with the issue's labels")
+
 // eventHistoryTooLargeError carries the unchanged generic 422 message while
 // matching both ErrEventHistoryTooLarge and ErrUnprocessableEntity.
 type eventHistoryTooLargeError struct{ msg string }

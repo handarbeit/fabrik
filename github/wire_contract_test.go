@@ -113,6 +113,9 @@ var wireContractRegistry = []wireOperation{
 	{"fetchOptionInputFieldsQuery", []string{fetchOptionInputFieldsQuery}},
 	{"fetchBoardStatusPopulationQuery", []string{fetchBoardStatusPopulationQuery}},
 
+	// label_timeline.go
+	{"fetchLabelTimelineQuery", []string{fetchLabelTimelineQuery}},
+
 	// comments.go
 	{"resolveReviewThreadMutation", []string{resolveReviewThreadMutation}},
 	{"addReactionMutation", []string{addReactionMutation}},

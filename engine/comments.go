@@ -222,6 +222,22 @@ func (e *Engine) resumeAuthorised(item gh.ProjectItem) (authorised bool, raw []g
 	owner, repo := itemOwnerRepo(item, e.defaultRepo())
 	pausedAt, err := e.labelTimeClient(readerResumeAnchor).FetchLabelAppliedAt(owner, repo, item.Number, pauseLabel)
 	if err != nil {
+		// A truncated event history (#2679, ADR 2679) leaves the pause time
+		// unknown. Fall back to the engine's own record of when it applied the
+		// label: a stale-early record can only make a comment look newer than the
+		// pause, i.e. resume as it does today, never refuse wrongly. With no
+		// record every indeterminate input still resumes (ADR-1813 R6).
+		if errors.Is(err, gh.ErrLabelTimeUnknown) && !e.unknownPauseFallbackOff.Load() {
+			if snap, serr := e.store.Get(itemOwnerRepoString(item, e.defaultRepo()), item.Number); serr == nil {
+				if at := snap.LabelAppliedAt(pauseLabel); !at.IsZero() {
+					if commentsPredatePause(human, at) {
+						e.logf(item.Number, "resume", "pause anchor unknown (%v) — using the recorded pause time %s; comments predate it, not resuming\n", err, at.UTC().Format(time.RFC3339))
+						return false, raw, len(human)
+					}
+					return true, raw, 0
+				}
+			}
+		}
 		e.logf(item.Number, "resume", "pause anchor unavailable (%v) — resuming\n", err)
 		return true, raw, 0
 	}

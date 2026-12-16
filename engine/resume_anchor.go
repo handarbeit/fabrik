@@ -1,10 +1,15 @@
 package engine
 
 import (
+	"errors"
 	"time"
 
 	gh "github.com/handarbeit/fabrik/github"
 )
+
+// anchorUnknownEpisode is one run of unknown removal-time reads for a (item,
+// purpose): when it began and when effectiveAnchor last consulted it.
+type anchorUnknownEpisode struct{ since, last time.Time }
 
 // effectiveAnchor returns the instant a label-anchored CI/merge-gate timeout
 // measures elapsed time from: the later of appliedAt (when the timeout's anchor
@@ -44,12 +49,52 @@ func (e *Engine) effectiveAnchor(item gh.ProjectItem, owner, repoName, logTag, p
 	}
 	resumedAt, err := e.labelTimeClient(readerCIBackstop).FetchLabelRemovedAt(owner, repoName, item.Number, ciBackstopResumeLabel)
 	if err != nil {
+		if errors.Is(err, gh.ErrLabelTimeUnknown) && !e.unknownAnchorBoundOff.Load() {
+			// A truncated event history (#2679, ADR 2679) hides the resume time, so
+			// paused time may be wrongly counted toward the timeout. Treat the
+			// anchor as "not yet established" for one window from the first
+			// unknown, then fall back to the label anchor: it neither escalates
+			// early nor fails open into never escalating (#2059).
+			// The clock is per (item, purpose): each call site has its own window, so
+			// a shared clock would let a long-window site's first unknown shorten a
+			// short-window site's grace (or the reverse). An episode restarts when
+			// the label was re-applied after it began or when it was last consulted
+			// more than one window ago, so a later pause never inherits a stale one.
+			uk := key + "|" + purpose
+			now := time.Now()
+			ep := anchorUnknownEpisode{since: now, last: now}
+			if v, ok := e.anchorUnknownSince.Load(uk); ok {
+				if prev, _ := v.(anchorUnknownEpisode); !prev.since.Before(appliedAt) && now.Sub(prev.last) <= window {
+					ep = anchorUnknownEpisode{since: prev.since, last: now}
+				}
+			}
+			e.anchorUnknownSince.Store(uk, ep)
+			if now.Sub(ep.since) < window {
+				e.logf(item.Number, logTag, "%s removal time unknown for %s — treating the anchor as not yet established for %s\n", ciBackstopResumeLabel, purpose, window)
+				return ep.since
+			}
+			e.logf(item.Number, logTag, "%s removal time still unknown for %s after %s — using the label anchor\n", ciBackstopResumeLabel, purpose, window)
+			return appliedAt
+		}
 		e.logf(item.Number, logTag, "could not read %s removal time for %s (using the label anchor): %v\n", ciBackstopResumeLabel, purpose, err)
 		return appliedAt
 	}
+	e.anchorUnknownSince.Delete(key + "|" + purpose)
 	if resumedAt.After(appliedAt) {
 		e.ciBackstopResumeSeen.Store(key, resumedAt)
 		return resumedAt
 	}
 	return appliedAt
+}
+
+// SetUnknownAnchorBoundDisabledForTest restores the pre-#2679 behaviour of
+// effectiveAnchor on an unknown removal time (the label anchor). Non-vacuity seam.
+func (e *Engine) SetUnknownAnchorBoundDisabledForTest(disabled bool) {
+	e.unknownAnchorBoundOff.Store(disabled)
+}
+
+// SetUnknownPauseFallbackDisabledForTest restores the pre-#2679 behaviour of
+// resumeAuthorised on an unknown pause time (resume). Non-vacuity seam.
+func (e *Engine) SetUnknownPauseFallbackDisabledForTest(disabled bool) {
+	e.unknownPauseFallbackOff.Store(disabled)
 }

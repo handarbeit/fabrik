@@ -8,6 +8,7 @@ import (
 )
 
 const evURI = "/repos/o/r/issues/1/events?per_page=100&page=1"
+const labelsURI = "/repos/o/r/issues/1/labels"
 
 func pausedEvent(kind, at string) string {
 	return `{"event":"` + kind + `","created_at":"` + at + `","label":{"name":"fabrik:paused"}}`
@@ -61,6 +62,7 @@ func TestFetchLatestLabelEvent_KindsAndLabelsSharePages(t *testing.T) {
 	es, c := newETagServer(t)
 	c.EnableLabelEventRevalidation()
 	es.set(evURI, `"v1"`, "["+pausedEvent("labeled", "2026-10-05T10:00:00Z")+","+pausedEvent("unlabeled", "2026-10-05T11:00:00Z")+"]")
+	es.set(labelsURI, "", "[]") // the history says removed; the presence read agrees
 	if _, err := c.FetchLabelAppliedAt("o", "r", 1, "fabrik:paused"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +191,7 @@ func TestFetchLatestLabelEvent_ConcurrentReads(t *testing.T) {
 	es, c := newETagServer(t)
 	c.EnableLabelEventRevalidation()
 	es.set(evURI, `"v1"`, "["+strings.Join([]string{pausedEvent("labeled", "2026-10-05T10:00:00Z"), pausedEvent("unlabeled", "2026-10-05T11:00:00Z")}, ",")+"]")
+	es.set(labelsURI, "", "[]")
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)

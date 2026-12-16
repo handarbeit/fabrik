@@ -224,6 +224,11 @@ type issueRecord struct {
 	// eventHistoryTooLarge makes FetchLabelAppliedAt fail as GitHub does for an
 	// issue with more than 10,000 events (#2677).
 	eventHistoryTooLarge bool
+	// labelTimeUnknown names labels whose applied/removed time reads fail with
+	// gh.ErrLabelTimeUnknown, as production does when a truncated event history
+	// contradicts the issue's labels and the GraphQL timeline cannot settle it
+	// (#2679).
+	labelTimeUnknown map[string]bool
 }
 
 // nodeID synthesises the issue's GraphQL node ID. Sim node IDs are readable

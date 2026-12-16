@@ -44,6 +44,9 @@ type usageSummary struct {
 	// #2674
 	wakeIdle       map[string]int64
 	wakeSuppressed map[string]int64
+	// labelTime counts label-time consistency checks keyed "<reader>/<outcome>"
+	// (#2679).
+	labelTime map[string]int64
 }
 
 // apiUsageSummary reads the recorder and the poll/wake counters, from memory
@@ -53,7 +56,10 @@ func (e *Engine) apiUsageSummary(n int) usageSummary {
 	if e.usage.recorder != nil {
 		snap = e.usage.recorder.Snapshot()
 	}
-	out := usageSummary{observed: snap.Observed}
+	out := usageSummary{observed: snap.Observed, labelTime: map[string]int64{}}
+	for _, lt := range snap.LabelTime {
+		out.labelTime[lt.Reader+"/"+string(lt.Outcome)] += lt.Count
+	}
 	for _, api := range []gh.UsageAPI{gh.UsageREST, gh.UsageGraphQL} {
 		out.apis = append(out.apis, summariseAPI(snap, api, n))
 	}
@@ -152,6 +158,7 @@ func (e *Engine) apiUsageHealth() *localapi.APIUsageHealth {
 			IdleWakePolls:   nilIfEmpty(sum.wakeIdle),
 			WakesSuppressed: nilIfEmpty(sum.wakeSuppressed),
 		},
+		LabelTimeChecks: nilIfEmpty(sum.labelTime),
 	}
 	for _, a := range sum.apis {
 		w := localapi.APIUsageAPI{
