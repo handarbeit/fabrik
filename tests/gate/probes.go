@@ -345,10 +345,10 @@ type lagBoard struct {
 }
 
 func (b *lagBoard) gh(ctx context.Context, args ...string) (string, bool) {
-	so, _, res := output(ctx, b.g.Exec, Cmd{
-		Name: "gh", Args: args, Env: withEnv(b.g.Env, "GH_TOKEN="+b.token),
+	so, _, res := output(ctx, b.g.Exec, ghCmd(b.g.Env, b.token, Cmd{
+		Args:    args,
 		Session: true, Timeout: b.g.Cfg.GHAPITimeout, Grace: b.g.Cfg.KillGrace,
-	})
+	}))
 	return so, res.ExitCode == 0 && res.Err == nil && !res.TimedOut
 }
 

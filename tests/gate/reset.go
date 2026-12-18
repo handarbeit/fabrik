@@ -75,12 +75,12 @@ func (g *Gate) Reset(ctx context.Context, opts ResetOptions) error {
 		return err
 	}
 	gh := func(args ...string) (string, Result) {
-		so, _, res := output(ctx, g.Exec, Cmd{Name: "gh", Args: args, Env: withEnv(g.Env, "GH_TOKEN="+token), Session: true, Grace: g.Cfg.KillGrace})
+		so, _, res := output(ctx, g.Exec, ghCmd(g.Env, token, Cmd{Args: args, Session: true, Grace: g.Cfg.KillGrace}))
 		return so, res
 	}
 	ghQuiet := func(args ...string) bool {
-		var sink syncBuf
-		res := g.Exec.Run(ctx, Cmd{Name: "gh", Args: args, Env: withEnv(g.Env, "GH_TOKEN="+token), Stdout: &sink, Stderr: &sink, Session: true, Grace: g.Cfg.KillGrace})
+		// Only the exit code is used; both streams are discarded, never merged.
+		res := g.Exec.Run(ctx, ghCmd(g.Env, token, Cmd{Args: args, Session: true, Grace: g.Cfg.KillGrace}))
 		return res.ExitCode == 0
 	}
 	lines := func(s string) []string {
@@ -280,7 +280,7 @@ func (g *Gate) ResetBeds(ctx context.Context, opts ResetOptions, bedDir string) 
 // token (the bed's own PAT) via GH_TOKEN.
 func (g *Gate) resolveProjectNodeID(ctx context.Context, token string, rc ResetConfig) string {
 	gh := func(args ...string) string {
-		so, _, _ := output(ctx, g.Exec, Cmd{Name: "gh", Args: args, Env: withEnv(g.Env, "GH_TOKEN="+token), Session: true, Timeout: g.Cfg.GHAPITimeout, Grace: g.Cfg.KillGrace})
+		so, _, _ := output(ctx, g.Exec, ghCmd(g.Env, token, Cmd{Args: args, Session: true, Timeout: g.Cfg.GHAPITimeout, Grace: g.Cfg.KillGrace}))
 		return so
 	}
 	q := fmt.Sprintf(`query { organization(login:"%s"){ projectV2(number:%s){ id } } }`, rc.ProjectOwner, rc.ProjectNumber)

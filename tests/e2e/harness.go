@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/handarbeit/fabrik/tests/e2e/bedtimeout"
+	"github.com/handarbeit/fabrik/tests/e2e/ghcli"
 	"github.com/handarbeit/fabrik/tests/e2e/inconclusive"
 )
 
@@ -1314,10 +1315,7 @@ func readEnvFileValue(path, key string) (string, error) {
 }
 
 func ghOutput(env *Env, args ...string) (string, error) {
-	cmd := exec.Command("gh", args...)
-	cmd.Env = append(os.Environ(), "GH_TOKEN="+env.GHToken)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return ghcli.Run(env.GHToken, args...)
 }
 
 // ---------------------------------------------------------------------------
@@ -2238,10 +2236,7 @@ func labelAppliedAtEvent(env *Env, repo string, issueNumber int, label string) (
 // Used by SubmitPRReview where the reviewer identity differs from the bot's
 // main PAT stored in *Env.
 func ghOutputWithToken(token string, args ...string) (string, error) {
-	cmd := exec.Command("gh", args...)
-	cmd.Env = append(os.Environ(), "GH_TOKEN="+token)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return ghcli.Run(token, args...)
 }
 
 // SubmitPRReview submits a review on the PR using reviewerToken (a PAT for a
