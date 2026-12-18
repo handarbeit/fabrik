@@ -184,11 +184,13 @@
     "9af200c569857843d5c76724bbee375977fe41887dfc2fbd337f22ca945d1a97"
   ],
   "skills/review-comment/SKILL.md": [
-    "0deaefa2a9fcbdbd16daeae89a8832f543c3358939f57c8a2ec5d459f7699837"
+    "0deaefa2a9fcbdbd16daeae89a8832f543c3358939f57c8a2ec5d459f7699837",
+    "971c629d0950d147f31605e2f9cd6d966595c8290c761887de2b7abfcdea3417"
   ],
   "skills/review/SKILL.md": [
     "303026da38092ef5f6ca0cba7953d6ad9df00029241d8785396efe4ebf4b786f",
-    "753d472c8d2ebec03bdd40dcb6fc068e46087b81d35bd22f719065ebfa9bf744"
+    "753d472c8d2ebec03bdd40dcb6fc068e46087b81d35bd22f719065ebfa9bf744",
+    "8a4b48b0a065a49c2eceefc0fc14ea8316de0b376d0309588820a90299b5aeb2"
   ],
   "skills/specify-comment/SKILL.md": [
     "4e8f158f675d008eeda5a0927602637532e96c93bd004abe0265119ab0a91e62"
@@ -197,6 +199,7 @@
     "44583fdc50c446306f5243aa4c9af3447edba3968cf040c54948fcb41e8ffcb4"
   ],
   "skills/validate-comment/SKILL.md": [
+    "8358674b6f1e445cb6b08763c00db41dc3403905e4a69c05c86efff324fef880",
     "e8bb4c188cf497befd180c70ec1c852e9b1d1934dff10ed533480b78f9a018ad"
   ],
   "skills/validate/SKILL.md": [
