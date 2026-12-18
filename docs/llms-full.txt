@@ -1582,7 +1582,7 @@ FABRIK_USER=my-personal-username
 | `--kill-grace-sigint` | Grace window between SIGINT and SIGTERM when killing the Claude process group (Go duration: `5s`, `10s`; empty string = use default of 10s; `"0s"` = skip SIGINT entirely; also `FABRIK_KILL_GRACE_SIGINT`) | `""` (10s) |
 | `--kill-grace-sigterm` | Grace window between SIGTERM and SIGKILL when killing the Claude process group (Go duration: `5s`, `10s`; empty string = use default of 10s; `"0s"` = skip SIGTERM entirely; also `FABRIK_KILL_GRACE_SIGTERM`) | `""` (10s) |
 | `--drain-deadline` | Bound on a clean stop's worker drain — how long `Run()` waits, after the first SIGINT/SIGTERM, for in-flight workers and the shutdown-pause write phase (see [Graceful Shutdown](#graceful-shutdown)) before returning anyway (Go duration: `30s`, `1m`; unlike `--kill-grace-*`, `"0s"` is **not** a "wait forever" sentinel — any non-positive value falls back to the default with a warning; also `FABRIK_DRAIN_DEADLINE`). Should stay comfortably above `--kill-grace-sigint` + `--kill-grace-sigterm`, or the drain will preempt the kill escalation before it can complete — a startup warning fires if it doesn't. | `""` (30s) |
-| `--archive-after` | Grace period since an item settled into Done (its `stage:<Done>:complete` label was applied) before it is auto-archived off the project board (Go duration: `168h`, `24h`; `"0s"` archives immediately once eligible; also `FABRIK_ARCHIVE_AFTER`) | `""` (168h = 1 week) |
+| `--archive-after` | Grace period since an item settled into Done (its `stage:<Done>:complete` label was applied) before it is auto-archived off the project board (Go duration: `168h`, `24h`; `"0s"` archives immediately once eligible; also `FABRIK_ARCHIVE_AFTER`; see [Done Stage and Archiving](#done-stage-and-archiving) for how an unreadable label time is handled) | `""` (168h = 1 week) |
 | `--archive-done` | Auto-archive Done items after `--archive-after` elapses: `on` or `off`; also `FABRIK_ARCHIVE_DONE` | `""` (on) |
 | `--debug-output` | Save Claude stage output to `<workspace>/debug/` (`.fabrik/debug/` by default) | `false` |
 | `--symlink-env` | Create a symlink (relative; absolute when `workspace_root` puts the worktree outside the bed) at `<worktree>/.env` pointing to the fabrikDir `.env` file at worktree setup time. Enables stage code to read credentials (e.g. `ANTHROPIC_API_KEY`) from `.env` without copying secrets. No-op when source `.env` is absent; never overwrites an existing `.env` file in the worktree, but repairs a symlink whose target is missing; also excluded from git stash via the worktree's git exclude file. Also `FABRIK_SYMLINK_ENV` | `false` |
@@ -2035,6 +2035,8 @@ merged. If a comment reaches an issue whose work already landed, Fabrik does not
 it replies on the issue and the PR that the change was **not** applied and that you should open
 a new issue, and it leaves the comment without the rocket reaction so it does not look
 processed.
+
+**A conflict-resolving rebase is pushed.** Before a comment or review pass, Fabrik rebases the issue branch onto its base. If the worker rebases again to resolve conflicts and finishes without pushing, the rebased branch used to be left diverged from its remote, and Fabrik then paused the item as [diverged](#issue-branch-diverged-from-origin). Fabrik now pushes the head the pass produced through its normal push path, which uses a lease so it never overwrites a commit someone else pushed. It pushes nothing when the head did not move, the pass was cancelled or the worker failed, or the worktree has uncommitted changes. If the remote moved during the pass, the push is refused as diverged, as before. A push starts CI on the new head, which is expected.
 
 Engine-posted comments are identified by **two dedup signals**: the `🏭 **Fabrik` header (primary) and the 🚀 rocket reaction (secondary). Both categories are skipped when scanning for new user comments to process.
 
@@ -2505,6 +2507,9 @@ stage:
   worktree is gone or no longer at the commit the stage finished on. A record that was still
   being created when Fabrik stopped is discarded too, because the steps it may have interrupted
   cannot be replayed safely.
+- When a record is published, Fabrik also removes that stage's own `stage:<Stage>:in_progress`
+  label, so a republished item no longer looks as if the stage is still running. A failed removal
+  keeps the record and is retried on the next poll.
 - A record never completes a [forced Validate re-run](#sha-change-auto-revalidation): applying
   `fabrik:revalidate`, or a re-run started by a new push, discards the Validate record.
 
@@ -2901,6 +2906,10 @@ Unresolved inline PR review thread comments re-invoke the stage agent to address
 For the authoritative spec on label lifecycle and gate transitions, see [State Machine § 2.9 Review Reinvoke](state-machine.md#29-review-reinvoke).
 
 The Review and Validate stages ship with `wait_for_reviews: true` enabled by default, and with `expected_reviewers: []` (no unrequested reviewer expected), so a fresh install advances as soon as nothing is requested and raises no startup notice about it. If you add a review bot (Pruefer, Gemini, CodeRabbit, ...), declare it under `expected_reviewers` — see [Declaring Expected Reviewers](#declaring-expected-reviewers).
+
+**Long review threads are read in full.** A PR with more than 50 review threads used to show Fabrik only the first 50. Fabrik now reads further pages, up to 2,000 threads and 200 comments per thread (fixed limits, not settings). Resolved threads are dropped first, so they never crowd out unresolved ones. A page that fails to load is treated as an error and the gate holds; it is never treated as a shorter list. If a PR is over those limits, Fabrik logs one `review-threads` line and the worker's prompt says "N review thread(s) on this PR were not read", so the worker does not assume it saw everything.
+
+**A finding written against an older commit is still open.** A review comment is open until it has been checked against the commit the worker is on, whichever commit the reviewer wrote it against. The worker does not skip a finding because it is "older than the current head". If the problem is gone at the head, the worker says so in its reply, names the commit that fixed it and resolves the thread. Otherwise it fixes it. When a comment's commit and the PR head differ, the prompt adds a `Written against commit:` line as a hint. No gate reads that line.
 
 #### Enabling the Gate
 
@@ -3499,6 +3508,10 @@ When an issue reaches Done, Fabrik:
 2. **Adds `stage:Done:complete`** — marks cleanup as finished
 
 **Auto-archive:** Once an item has sat in Done with `stage:<Done>:complete` for at least `--archive-after` (default 168h / one week, also `FABRIK_ARCHIVE_AFTER`), Fabrik archives it off the project board. The week-long default is deliberately conservative — a prior implementation archived items the instant they reached Done, so completed work appeared to vanish before anyone could see it land; the grace period exists to keep completed work glanceable on the board for a while before it disappears from view. Archived items are not deleted — they remain accessible via the project board's "Archive" view in GitHub, and can be unarchived there if needed. Set `--archive-done off` (also `FABRIK_ARCHIVE_DONE=off`) to disable auto-archival entirely and leave Done items on the board indefinitely.
+
+**How the archive scan reads each item's time (v0.0.95):** The scan needs the time `stage:<Done>:complete` was applied. It remembers every time it finds, so it does not read an item's label history again on each poll. If the time is not found, the item is not archived. It backs off instead: the first retry waits one GitHub recheck interval, each further miss doubles the wait, up to 6 hours, and Fabrik logs one `archive-done: … label time not found for <repo>#N — backing off …` line per item. A transport error holds the item for one recheck interval without doubling. The scan logs one summary line when it did any work other than reading from memory, for example `archive-done scan: N done item(s): … cached, … from memo, … fetched (… found, … not found, … error), … backed off, … deferred by budget`. A poll with nothing to report logs nothing, so this line is the place to look when Done items are not archiving.
+
+**Closed-time fallback:** Two cases make the label time unreadable for good. GitHub refuses to return the event history of an issue with more than 10,000 events, and under GitHub App auth a truncated history can leave the label time unknown (see [Truncated event histories under GitHub App auth](#truncated-event-histories-under-github-app-auth)). For a **closed** item in either case, Fabrik measures the grace period from the issue's close time instead (`archive-done: event history unreadable for <repo>#N — using closedAt <time>`). It needs a live read that confirms the issue is closed with a close time. An open item is never archived this way. The close time normally precedes the label time, so such an item can be archived slightly earlier than one measured from the label, by the gap between the close and the cleanup (seconds to minutes normally). Any other failure to read the history keeps the item on the board.
 
 **Closed-issue auto-advance:** If an issue is closed externally (for example, a PR merge closes it) while its board item sits at any column other than Done, Fabrik automatically advances it to Done. This process has the following properties:
 
@@ -4659,6 +4672,8 @@ Every action first resolves the issue to exactly one item the daemon manages (`o
 | `fabrik_revalidate(issue)` | Applies `fabrik:revalidate`: the engine clears the Validate completion and CI labels and re-dispatches Validate on a following poll (deferred until an in-flight Validate worker exits; the result says so). | the item is not in the `Validate` column (live-confirmed), already carries `fabrik:revalidate`, or is **paused or awaiting input** (labels are re-read live, so a pause the daemon has not seen yet still refuses). |
 | `fabrik_clear_claude_limit()` | Applies `fabrik:clear-claude-limit` to one managed open issue, and the engine clears the **account-wide** usage-limit hold and/or [authentication hold](#claude-authentication-hold) on its next poll. The daemon picks the issue — one already carrying `fabrik:claude-limit` first, else the lowest-numbered — and names it in the result and in the audit comment. | neither hold is active, or there is no managed open issue to carry the label. A clear request already pending is reported, not repeated. |
 
+**Items not yet in the daemon's cache.** The daemon learns about a newly added board item on its next poll, so an overseer acting right after adding an issue used to be told "not found". `fabrik_promote`, `fabrik_set_autonomy` and `fabrik_move_parked` now make one live GitHub lookup when the item is not cached. They refuse, writing nothing, if the lookup fails, the issue is closed, the issue is not on the board, or its column is neither a configured stage nor a parking column. Otherwise the item is loaded and the action's normal checks and audit comment apply. `fabrik_revalidate`, `fabrik_advance` and `fabrik_set_blocked_by` and the read tools stay cache-only. A read tool's "not found" says when the daemon's next poll is due.
+
 **What is deliberately not offered.** There is no tool that removes `fabrik:paused` / `fabrik:awaiting-input`, none that posts a free-form comment, none that moves an item backwards or more than one stage, none that adds or removes `fabrik:blocked` (`fabrik_set_blocked_by` changes the edges, never the label), none that pulls an item out of the pipeline into a parking column, and none that moves an item into a holding or cleanup column (Validate → Done is the PR merge). The only moves between columns are `fabrik_promote` (parking → pipeline), `fabrik_advance` (one stage forward) and `fabrik_move_parked` (parking → parking). A pause is lifted only by a **human comment made after the pause**; steering and answers to a pause stay as ordinary comments on the issue, which keeps them on the audit trail. That is also why `fabrik_revalidate` refuses a paused item — re-entering Validate would clear the pause as a side effect — and why a stale `fabrik:awaiting-input` is a bug to fix in the engine, not to work around with a tool. A paused Validate item is answered with a comment.
 
 **The audit comment is inert.** Its body begins with the exact `🏭 **Fabrik` prefix the engine uses to recognise its own output, so it is never treated as steering: it does not resume a paused item, start a comment-review cycle or hold an advance or landing. Under personal-access-token auth the comment is authored by your own account, where that prefix is the only protection. The requester name is reduced to `[A-Za-z0-9._:/-]` (anything else becomes `_`) and truncated to 64 characters, so it cannot ping anyone or inject markdown.
@@ -5443,7 +5458,13 @@ which parts of the engine spent it:
   requests of some per-poll settle and cleanup helpers and the per-item gating reads made while
   dispatching work, which are not yet attributed to a scope of their own, so a large `unattributed` count points at them rather than at a missing figure.
 - **`polls`** reports how many polls ran in the same hour and how many were started by an early
-  wake, with the wakes counted by reason, so you can divide requests by polls.
+  wake, so you can divide requests by polls. Wakes are counted by reason (`wakes_requested`,
+  `wake_polls`, `wakes_dropped`). A wake that came from a change in the item store is named by the
+  kind of change, for example `store-change/other:worker-exited`. Two further counters appear only
+  when they are non-zero: `idle_wake_polls` counts wake-started polls during which Fabrik did
+  nothing (a lower bound, because a concurrent write can make a poll look busy), and
+  `wakes_suppressed` counts wakes Fabrik chose not to send, keyed `drop/<kind>` or
+  `coalesce/<kind>` (see [Fewer self-caused wakes](#fewer-self-caused-wakes-and-cheaper-label-time-reads)).
 - **One `[api-usage]` log line per hour** carries the same top operations and scopes, plus an explicit
   `unattributed` request count for each API (so the bucket is never pushed out of the top list),
   so the figures survive in `fabrik.log`.
@@ -5452,8 +5473,46 @@ which parts of the engine spent it:
   reported them (`rateLimit { cost }`) and are otherwise counted as unknown.
 
 It covers the daemon's own GitHub client only: worker `gh` calls, GitHub App JWT calls, self-upgrade
-downloads and Pruefer share the installation's budget but are not in these figures. Nothing about
-the requests themselves changes; this is measurement only.
+downloads and Pruefer share the installation's budget but are not in these figures. The accounting
+itself changes nothing about the requests. The v0.0.95 changes that do reduce requests and wakes are
+described next.
+
+#### Fewer self-caused wakes and cheaper label-time reads
+
+Fabrik reads the time a label was applied or removed from the issue's event history. These
+reads were the largest single REST cost on a busy board, and several gates (review wait, CI wait,
+pause resume, archiving) depend on them. Two things changed:
+
+- **Cheaper reads.** A label-time read stops after a page shorter than a full page, and each page
+  is revalidated with `If-None-Match`. A `304` costs nothing against the REST limit (it shows as
+  `not_modified`), and the time is recomputed from the validated pages, so no gate sees an older
+  answer than a live read would give. These reads appear under scopes named `label-time:<reader>`.
+- **Fewer self-caused wakes.** Fabrik's own writes used to wake the poll loop. Wakes for a worker
+  starting or taking a lock are now dropped, and wakes for a finished deep fetch or an engine
+  comment are delayed by at most one poll interval. Wakes from webhooks and from changes you
+  make are never reduced. The `[api-usage]` line carries a `wakes[…]` segment with the per-reason
+  figures.
+
+The release notes for v0.0.95 report the measured effect on the project's own production board;
+your result depends on your board, your auth mode and whether you use webhooks.
+
+#### Truncated event histories under GitHub App auth
+
+Under GitHub App auth, GitHub can return an issue's event history silently truncated: a normal
+200 response that is missing the newest events. A label-time read would then find no event, or an
+older one, and a gate could act on a wrong time. Fabrik now checks the answer against the labels
+the issue carries and, if they disagree, against a second source (GraphQL). If neither settles it,
+the answer is **unknown**: the read reports "unknown" and never an older time. Each gate then
+takes its existing fail-safe. For example, a paused item resumes from the recorded pause time
+(or resumes), and the archive scan uses the issue's close time (see
+[Done Stage and Archiving](#done-stage-and-archiving)). Unknown answers are remembered for five
+minutes, so a truncated issue does not cost requests every poll.
+
+You can see this in two places: `fabrik_health.api_usage.label_time_checks` counts checks as
+`<reader>/<inconsistent|graphql|unknown>` (and the `[api-usage]` line has a matching
+`label-time[…]` segment), and Fabrik logs one `label-time` line per item per episode. The check
+catches the common case. A history truncated after an earlier event of a label that was later
+removed and re-applied can still pass it.
 
 ### Health States and TUI Indicator
 
