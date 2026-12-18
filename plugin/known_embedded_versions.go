@@ -34,6 +34,7 @@ var KnownEmbeddedVersions = []string{
 	"c4ba460ec99da0e819c36aa6b1579544acd55f461957b93307065b007936db9d", // v0.0.88
 	"bd68f8f4ac00c6dd029a206842e4925a2b0401b22313b2c6997f613bdd911f61", // v0.0.89
 	"23133930d8ab84398e8b99f3b19490b1fc3363f3a17376ab7fa65fb5b6fe869b", // v0.0.91
+	"908e6bdb651938cd27be4c387e9c7bfdb512679cb345e3348e67a8e1781d9ef3", // v0.0.95
 }
 
 // VersionsBehind reports how many known-embedded releases separate installedVer
