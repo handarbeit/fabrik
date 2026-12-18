@@ -385,10 +385,10 @@ type deliveryScratch struct {
 }
 
 func (s *deliveryScratch) gh(ctx context.Context, args ...string) (string, bool) {
-	so, _, res := output(ctx, s.g.Exec, Cmd{
-		Name: "gh", Args: args, Env: withEnv(s.g.Env, "GH_TOKEN="+s.token),
+	so, _, res := output(ctx, s.g.Exec, ghCmd(s.g.Env, s.token, Cmd{
+		Args:    args,
 		Session: true, Timeout: s.g.Cfg.GHAPITimeout, Grace: s.g.Cfg.KillGrace,
-	})
+	}))
 	return so, res.ExitCode == 0 && res.Err == nil && !res.TimedOut
 }
 

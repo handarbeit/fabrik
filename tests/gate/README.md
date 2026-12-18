@@ -600,3 +600,14 @@ the same path. `usage-limit.json` is never touched. `gate reset` removes the fil
 no live engine holds the bed and otherwise warns and leaves it. The per-instance seam
 `Gate.trainCapsClearDisabledForTest` neutralises both for the non-vacuity tests in
 `train_caps_test.go`.
+
+## `gh` is started only through `ghCmd` (#2681, ADR-2681)
+
+`gh` 2.105 prints an agent hint on stderr when `CLAUDECODE` or `AI_AGENT` is set. Every
+`gh` call in this package builds its `Cmd` with `ghCmd(env, token, Cmd{…})`
+(`gh.go`): it sets `Name: "gh"`, removes exactly those two variables from the
+environment (a nil `Env` still inherits `os.Environ()`; an empty token leaves the
+ambient identity) and leaves session, timeout, grace and writers to the caller.
+Values are parsed from stdout only; stderr is for error messages. A static scan
+(`gh_scan_test.go`) fails plain `go test ./...` on any `gh` start that bypasses the
+helper, so the `env -u CLAUDECODE -u AI_AGENT` wrapper is no longer needed.

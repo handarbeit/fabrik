@@ -3019,3 +3019,13 @@ bed's `train-caps.json` at every leg switch (`tests/gate/train_caps.go`), and
 `t.Cleanup` with the file removed (`tests/e2e/bedstate`), so the tripped trial window
 is gone from the engine's memory and disk when the test ends. `usage-limit.json` is
 never removed.
+
+## `gh` is started only through `ghcli` (#2681, ADR-2681)
+
+`ghOutput` and `ghOutputWithToken` delegate to `tests/e2e/ghcli` (untagged, so its
+tests run in CI). `ghcli.Run` strips `CLAUDECODE` and `AI_AGENT` from `gh`'s
+environment (gh 2.105 prints an agent hint on stderr when they are set) and returns
+stdout only on success; on failure `out` is stdout followed by stderr, which the
+transient-error and 404 matchers rely on. `ghcli/scan_test.go` fails plain
+`go test ./...` on any `gh` start in `tests/e2e` that bypasses it. The
+`env -u CLAUDECODE -u AI_AGENT` wrapper is no longer needed.

@@ -100,11 +100,11 @@ type osIdentityOps struct{ g *Gate }
 func (o osIdentityOps) gh(ctx context.Context, token string, args ...string) (string, error) {
 	g := o.g
 	var so, se syncBuf
-	res := g.Exec.Run(ctx, Cmd{
-		Name: "gh", Args: args, Env: withEnv(g.Env, "GH_TOKEN="+token),
+	res := g.Exec.Run(ctx, ghCmd(g.Env, token, Cmd{
+		Args:   args,
 		Stdout: &so, Stderr: &se,
 		Session: true, Timeout: g.Cfg.GHAPITimeout, Grace: g.Cfg.KillGrace,
-	})
+	}))
 	switch {
 	case res.TimedOut:
 		return "", fmt.Errorf("gh %s timed out after %ds", args[0], int(g.Cfg.GHAPITimeout.Seconds()))

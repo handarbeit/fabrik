@@ -72,11 +72,12 @@ func (s *ghIssueStates) State(ctx context.Context, n int) (string, error) {
 	if repo == "" {
 		repo = "handarbeit/fabrik"
 	}
-	res := s.g.Exec.Run(ctx, Cmd{
-		Name: "gh", Args: []string{"issue", "view", strconv.Itoa(n), "--repo", repo, "--json", "state", "--jq", ".state"},
-		Env: s.g.Env, Stdout: &so, Stderr: &se,
+	// No token: this read uses the ambient gh identity.
+	res := s.g.Exec.Run(ctx, ghCmd(s.g.Env, "", Cmd{
+		Args:   []string{"issue", "view", strconv.Itoa(n), "--repo", repo, "--json", "state", "--jq", ".state"},
+		Stdout: &so, Stderr: &se,
 		Session: true, Timeout: s.g.Cfg.GHAPITimeout, Grace: s.g.Cfg.KillGrace,
-	})
+	}))
 	var c issueState
 	switch {
 	case res.TimedOut:
