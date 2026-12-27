@@ -173,8 +173,12 @@ func filterExcludedPaths(blocks []diffFileBlock, patterns []string) (kept, dropp
 // remaining budget goes to content that benefits from a model's review.
 func isDataFilePath(p string) bool {
 	name := strings.ToLower(path.Base(p))
+	// package.json and tsconfig.json are hand-edited manifests, not data files.
+	if name == "package.json" || name == "tsconfig.json" {
+		return false
+	}
 	if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".json") ||
-		strings.HasSuffix(name, ".lock") || name == "go.sum" || name == "bun.lockb" {
+		strings.HasSuffix(name, ".lock") || name == "pnpm-lock.yaml" || name == "go.sum" || name == "bun.lockb" {
 		return true
 	}
 	return false
@@ -236,6 +240,30 @@ func trimToFit(blocks []diffFileBlock, preambleBytes, maxBytes int64) (kept, dro
 		}
 		drop[idx] = true
 		total -= int64(len(blocks[idx].Raw))
+	}
+
+	// Add dropped blocks back, hand-written files first and smallest first,
+	// while they still fit. Dropping a whole tier before checking whether it
+	// actually had to go could otherwise omit a tiny manifest that fits.
+	restore := make([]int, 0, len(blocks))
+	for _, idx := range order {
+		if drop[idx] {
+			restore = append(restore, idx)
+		}
+	}
+	sort.SliceStable(restore, func(i, j int) bool {
+		a, b := blocks[restore[i]], blocks[restore[j]]
+		if ta, tb := trimTier(a), trimTier(b); ta != tb {
+			return ta > tb
+		}
+		return len(a.Raw) < len(b.Raw)
+	})
+	for _, idx := range restore {
+		size := int64(len(blocks[idx].Raw))
+		if total+size <= maxBytes {
+			delete(drop, idx)
+			total += size
+		}
 	}
 
 	for i, b := range blocks {

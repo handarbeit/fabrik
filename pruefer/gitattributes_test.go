@@ -41,7 +41,7 @@ specs/*.md diff
 func TestParseGitAttributes_NoGeneratedRules(t *testing.T) {
 	rules := parseGitAttributes([]byte("* text=auto eol=lf\n*.png binary\n"))
 	// binary is a -diff macro in gitattributes(5), so the png rule counts.
-	if len(rules) != 1 || rules[0].pattern != "*.png" || !rules[0].excluded {
+	if len(rules) != 1 || rules[0].pattern != "*.png" || rules[0].binary != attrTrue {
 		t.Fatalf("rules = %+v, want only the *.png binary rule as excluded", rules)
 	}
 	if excludedByGitAttributes(rules, "image.png") {
@@ -67,5 +67,19 @@ func TestFilterGitAttributesGenerated_PartitionsPerFile(t *testing.T) {
 	}
 	if len(kept) != 2 || kept[0].Path != "specs/open-questions.md" || kept[1].Path != "pkg/code.go" {
 		t.Errorf("kept = %+v, want the hand-written files in original order", kept)
+	}
+}
+
+func TestExcludedByGitAttributes_TracksGeneratedAndDiffIndependently(t *testing.T) {
+	rules := parseGitAttributes([]byte("gen/** linguist-generated\n*.go diff\n"))
+	if !excludedByGitAttributes(rules, "gen/a.pb.go") {
+		t.Error("gen/a.pb.go must stay excluded when a later *.go diff rule does not unset linguist-generated")
+	}
+	if excludedByGitAttributes(rules, "pkg/a.go") {
+		t.Error("pkg/a.go must not be excluded")
+	}
+	rules = parseGitAttributes([]byte("docs/** -diff\ndocs/a.md diff\n"))
+	if excludedByGitAttributes(rules, "docs/a.md") {
+		t.Error("docs/a.md must not be excluded after a later diff rule clears -diff")
 	}
 }

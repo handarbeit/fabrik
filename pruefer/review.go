@@ -311,7 +311,7 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 		if filesErr != nil {
 			logf(pr.Number, "select", "skipping %s/%s#%d: %s (files-API fallback also failed: %v)\n", owner, repo, pr.Number, SkipDiffTooLarge, filesErr)
 			degraded = true // the 406 is deterministic; the fallback failure is not
-			if noticeErr := postDiffUnavailableNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA); noticeErr != nil {
+			if noticeErr := postDiffUnavailableNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA, botLogin); noticeErr != nil {
 				logf(pr.Number, "warn", "posting diff-unavailable notice on %s/%s#%d: %v\n", owner, repo, pr.Number, noticeErr)
 				degraded = true
 			}
@@ -350,17 +350,6 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 		// to be kept in sync by hand.
 		blocks, preamble := splitDiffFiles(diff)
 
-		// #2668: the repo's base-ref .gitattributes marks files generated
-		// (linguist-generated / -diff) that are left out of the review and out
-		// of the size count. Read lazily, only for a PR that reached the diff
-		// (skipped PRs pay no extra request). Absent is the common case and
-		// not an error; any other read failure falls back to no rules and the
-		// review still runs.
-		gitattrRules, gitattrErr := fetchGitAttributesRules(client, owner, repo, baseRead)
-		if gitattrErr != nil {
-			logf(pr.Number, "warn", "reading %s at %s of %s/%s#%d: %v — proceeding without generated-file attributes\n", gitAttributesPath, baseRead, owner, repo, pr.Number, gitattrErr)
-		}
-
 		// #2230: patch-identity skips, on the raw diff (before exclusion or
 		// trimming, so a change confined to an excluded path still counts as a
 		// change). Bypassed by forceReview — a human asked. Every uncertain
@@ -392,6 +381,18 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 				blocks, omittedReviewedPaths = withholdCovered(blocks, tv.Covered)
 				diff = joinDiff(preamble, blocks)
 			}
+		}
+
+		// #2668: the repo's base-ref .gitattributes marks files generated
+		// (linguist-generated / -diff) that are left out of the review and out
+		// of the size count. Read only after the patch-unchanged and trial
+		// skips, so a skipped PR pays no extra request. Absent is the common
+		// case and not an error; any other read failure degrades the outcome
+		// and falls back to no rules, and the review still runs.
+		gitattrRules, gitattrErr := fetchGitAttributesRules(client, owner, repo, baseRead)
+		if gitattrErr != nil {
+			logf(pr.Number, "warn", "reading %s at %s of %s/%s#%d: %v — proceeding without generated-file attributes\n", gitAttributesPath, baseRead, owner, repo, pr.Number, gitattrErr)
+			degraded = true
 		}
 
 		// #2668: generated files (linguist-generated / -diff in .gitattributes)
@@ -442,7 +443,7 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 				// complete.
 				logf(pr.Number, "select", "skipping %s/%s#%d: diff is %d bytes after excluding %d of %d files (%s), exceeds max_diff_bytes=%d\n",
 					owner, repo, pr.Number, preTrimBytes, len(excludedBlocks), len(blocks), excludedPathsNote(cfg.ExcludedPaths), cfg.MaxDiffBytes)
-				if noticeErr := postDiffTooLargeAfterFetchNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA, rawBytes, cfg.MaxDiffBytes, pathsOf(excludedBlocks), pathsOf(trimmedBlocks), false); noticeErr != nil {
+				if noticeErr := postDiffTooLargeAfterFetchNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA, botLogin, rawBytes, cfg.MaxDiffBytes, pathsOf(excludedBlocks), pathsOf(trimmedBlocks), false); noticeErr != nil {
 					logf(pr.Number, "warn", "posting diff-too-large notice on %s/%s#%d: %v\n", owner, repo, pr.Number, noticeErr)
 					degraded = true
 				}
@@ -464,7 +465,7 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 		// oversized — a routine vendor/** exclusion on an otherwise-small
 		// PR must not spam a notice on every PR.
 		if rawOversized && (len(omittedExcludedPaths) > 0 || len(omittedTrimmedPaths) > 0) {
-			if noticeErr := postDiffTooLargeAfterFetchNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA, rawBytes, cfg.MaxDiffBytes, omittedExcludedPaths, omittedTrimmedPaths, true); noticeErr != nil {
+			if noticeErr := postDiffTooLargeAfterFetchNoticeOnce(client, owner, repo, pr.Number, pr.HeadSHA, botLogin, rawBytes, cfg.MaxDiffBytes, omittedExcludedPaths, omittedTrimmedPaths, true); noticeErr != nil {
 				logf(pr.Number, "warn", "posting diff-too-large notice on %s/%s#%d: %v\n", owner, repo, pr.Number, noticeErr)
 				degraded = true
 			}

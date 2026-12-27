@@ -45,7 +45,7 @@ func (f *fakeCommenter) AddComment(owner, repo string, issueNumber int, body str
 	}
 	f.nextAddID++
 	f.addedBodies = append(f.addedBodies, body)
-	f.comments = append(f.comments, gh.Comment{DatabaseID: f.nextAddID, Body: body})
+	f.comments = append(f.comments, gh.Comment{DatabaseID: f.nextAddID, Author: "pruefer-bot[bot]", Body: body})
 	return f.nextAddID, nil
 }
 

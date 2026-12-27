@@ -13,13 +13,20 @@ import (
 // review and out of the max_diff_bytes size count (#2668).
 const gitAttributesPath = ".gitattributes"
 
+const (
+	attrUnset int8 = iota
+	attrTrue
+	attrFalse
+)
+
 // gitAttributesRule is one line of .gitattributes that mentions either
-// linguist-generated or diff, reduced to "does this pattern exclude the file
-// from review". Rules are applied in file order and the last match wins, as
-// in git.
+// linguist-generated or diff. The two attributes are independent, so each
+// rule records only the attributes it sets; the last match for each attribute
+// wins, and a file is excluded when either attribute marks it generated.
 type gitAttributesRule struct {
-	pattern  string
-	excluded bool
+	pattern   string
+	generated int8 // linguist-generated: attrTrue/attrFalse/attrUnset
+	binary    int8 // -diff / binary: attrTrue/attrFalse/attrUnset
 }
 
 // parseGitAttributes returns the rules in a .gitattributes file that mark
@@ -46,19 +53,23 @@ func parseGitAttributes(data []byte) []gitAttributesRule {
 			// directory itself, never a file inside it.
 			continue
 		}
-		excluded, mentioned := false, false
+		generated, binary := attrUnset, attrUnset
 		for _, attr := range fields[1:] {
 			switch attr {
-			case "linguist-generated", "linguist-generated=true", "-diff", "diff=false", "binary":
-				excluded, mentioned = true, true
-			case "-linguist-generated", "linguist-generated=false", "diff", "diff=true":
-				excluded, mentioned = false, true
+			case "linguist-generated", "linguist-generated=true":
+				generated = attrTrue
+			case "-linguist-generated", "linguist-generated=false":
+				generated = attrFalse
+			case "-diff", "diff=false", "binary":
+				binary = attrTrue
+			case "diff", "diff=true":
+				binary = attrFalse
 			}
 		}
-		if !mentioned {
+		if generated == attrUnset && binary == attrUnset {
 			continue
 		}
-		rules = append(rules, gitAttributesRule{pattern: pattern, excluded: excluded})
+		rules = append(rules, gitAttributesRule{pattern: pattern, generated: generated, binary: binary})
 	}
 	return rules
 }
@@ -76,16 +87,24 @@ func gitAttributesMatch(pattern, filePath string) bool {
 	return pathglob.Match("**/"+p, filePath)
 }
 
-// excludedByGitAttributes reports whether the last rule that matches
-// filePath marks it generated.
+// excludedByGitAttributes reports whether the last matching rule for either
+// linguist-generated or diff marks filePath generated or binary. The two
+// attributes are tracked independently: a later `diff` does not clear an
+// earlier `linguist-generated`.
 func excludedByGitAttributes(rules []gitAttributesRule, filePath string) bool {
-	excluded := false
+	generated, binary := false, false
 	for _, r := range rules {
-		if gitAttributesMatch(r.pattern, filePath) {
-			excluded = r.excluded
+		if !gitAttributesMatch(r.pattern, filePath) {
+			continue
+		}
+		if r.generated != attrUnset {
+			generated = r.generated == attrTrue
+		}
+		if r.binary != attrUnset {
+			binary = r.binary == attrTrue
 		}
 	}
-	return excluded
+	return generated || binary
 }
 
 // filterGitAttributesGenerated splits blocks into those to review and those
