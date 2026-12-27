@@ -2,6 +2,7 @@ package pruefer
 
 import (
 	"errors"
+	"sort"
 	"strings"
 
 	gh "github.com/handarbeit/fabrik/github"
@@ -139,16 +140,98 @@ func filterGitAttributesGenerated(blocks []diffFileBlock, rules []gitAttributesR
 	return kept, dropped
 }
 
-// fetchGitAttributesRules reads owner/repo's .gitattributes at ref and parses
-// its generated-file rules. An absent file is not an error and yields no
-// rules.
-func fetchGitAttributesRules(client GitHubReviewer, owner, repo, ref string) ([]gitAttributesRule, error) {
-	data, err := client.FetchFileAtRef(owner, repo, gitAttributesPath, ref)
-	if err != nil {
-		if errors.Is(err, gh.ErrNotFound) {
-			return nil, nil
-		}
-		return nil, err
+// gitAttributesPathForDir returns the attributes file git consults for files
+// in dir: the repo-root ".gitattributes" when dir is "", otherwise
+// "<dir>/.gitattributes". Git applies every attributes file from the repo root
+// down to the changed file's own directory, with deeper files taking
+// precedence.
+func gitAttributesPathForDir(dir string) string {
+	if dir == "" {
+		return gitAttributesPath
 	}
-	return parseGitAttributes(data), nil
+	return dir + "/" + gitAttributesPath
+}
+
+// scopedGitAttributesPattern rewrites a pattern from dir's .gitattributes into
+// a repo-root-anchored pattern, as gitattributes(5) defines it: a pattern with
+// a slash (or a leading "/") is anchored at dir, and a pattern with no slash
+// matches the basename at any depth under dir.
+func scopedGitAttributesPattern(dir, pattern string) string {
+	if dir == "" {
+		return pattern
+	}
+	anchored := strings.HasPrefix(pattern, "/")
+	p := strings.TrimPrefix(pattern, "/")
+	if anchored || strings.Contains(p, "/") {
+		return dir + "/" + p
+	}
+	return dir + "/**/" + p
+}
+
+// gitAttributesDirsForPaths returns the directories whose .gitattributes files
+// can apply to paths: the repo root plus every ancestor directory of each
+// path, ordered root-first so deeper files' rules come later and win.
+func gitAttributesDirsForPaths(paths []string) []string {
+	seen := map[string]bool{"": true}
+	for _, p := range paths {
+		dir := pathDir(p)
+		for dir != "" {
+			seen[dir] = true
+			dir = pathDir(dir)
+		}
+	}
+	dirs := make([]string, 0, len(seen))
+	for d := range seen {
+		dirs = append(dirs, d)
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		di, dj := strings.Count(dirs[i], "/"), strings.Count(dirs[j], "/")
+		if dirs[i] != "" {
+			di++
+		}
+		if dirs[j] != "" {
+			dj++
+		}
+		if di != dj {
+			return di < dj
+		}
+		return dirs[i] < dirs[j]
+	})
+	return dirs
+}
+
+func pathDir(p string) string {
+	i := strings.LastIndex(p, "/")
+	if i < 0 {
+		return ""
+	}
+	return p[:i]
+}
+
+// fetchGitAttributesRules reads owner/repo's .gitattributes files at ref — the
+// root file plus the nested <dir>/.gitattributes of every directory that
+// contains a changed path — and parses their generated-file rules, deeper
+// files overriding shallower ones. An absent file is not an error and yields
+// no rules. On a read error the rules read so far are returned together with
+// the error so the caller can degrade and still honour what it could read.
+func fetchGitAttributesRules(client GitHubReviewer, owner, repo, ref string, paths []string) ([]gitAttributesRule, error) {
+	var rules []gitAttributesRule
+	var firstErr error
+	for _, dir := range gitAttributesDirsForPaths(paths) {
+		data, err := client.FetchFileAtRef(owner, repo, gitAttributesPathForDir(dir), ref)
+		if err != nil {
+			if errors.Is(err, gh.ErrNotFound) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, r := range parseGitAttributes(data) {
+			r.pattern = scopedGitAttributesPattern(dir, r.pattern)
+			rules = append(rules, r)
+		}
+	}
+	return rules, firstErr
 }

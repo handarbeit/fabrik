@@ -95,3 +95,46 @@ func TestExcludedByGitAttributes_TracksGeneratedAndDiffIndependently(t *testing.
 		t.Error("docs/a.md must not be excluded after !diff resets the attribute")
 	}
 }
+
+func TestScopedGitAttributesPattern(t *testing.T) {
+	cases := []struct {
+		dir, pattern, path string
+		want               bool
+	}{
+		{"gen", "*", "gen/a.go", true},
+		{"gen", "*", "gen/sub/a.go", true},
+		{"gen", "*", "pkg/a.go", false},
+		{"gen", "sub/*.go", "gen/sub/a.go", true},
+		{"gen", "sub/*.go", "gen/other/sub/a.go", false},
+		{"gen", "/top.txt", "gen/top.txt", true},
+		{"gen", "/top.txt", "gen/deep/top.txt", false},
+		{"", "*.jsonl", "a/b.jsonl", true},
+	}
+	for _, c := range cases {
+		rules := parseGitAttributes([]byte(c.pattern + " linguist-generated\n"))
+		if len(rules) != 1 {
+			t.Fatalf("parseGitAttributes(%q) returned %d rules, want 1", c.pattern, len(rules))
+		}
+		rules[0].pattern = scopedGitAttributesPattern(c.dir, rules[0].pattern)
+		if got := excludedByGitAttributes(rules, c.path); got != c.want {
+			t.Errorf("dir=%q pattern=%q path=%q: excluded = %v, want %v", c.dir, c.pattern, c.path, got, c.want)
+		}
+	}
+}
+
+func TestGitAttributesDirsForPaths_RootFirstAndDeeper(t *testing.T) {
+	dirs := gitAttributesDirsForPaths([]string{"a/b/c.go", "x/y.go"})
+	want := []string{"", "a", "x", "a/b", "x"}
+	// depths: "" 0, "a" 1, "x" 1, "a/b" 2; the same dir twice is deduplicated.
+	if len(dirs) != 4 {
+		t.Fatalf("dirs = %v, want root plus every ancestor directory once", dirs)
+	}
+	if dirs[0] != "" {
+		t.Errorf("dirs[0] = %q, want the repo root first", dirs[0])
+	}
+	last := dirs[len(dirs)-1]
+	if last != "a/b" {
+		t.Errorf("deepest dir = %q, want a/b last so its rules win", last)
+	}
+	_ = want
+}

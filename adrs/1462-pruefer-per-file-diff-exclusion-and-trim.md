@@ -77,6 +77,6 @@ The narrower alternative — trim only engages when `excluded_paths` is configur
 
 ## Amendment (#2668)
 
-`trimToFit` now favours the diff over boilerplate: data files and lockfiles are dropped before hand-written files, then the largest remaining files, and dropped hand-written files that still fit are restored (smallest first) so a tiny manifest is never left out beside a huge generated/data file. Files excluded by `.gitattributes` (`linguist-generated` or `-diff`) are left out before trimming, are not counted against `max_diff_bytes`, are not listed in the too-large PR notice, and are named to the reviewer in the prompt as changed-but-not-shown. The notice is one comment per PR, updated in place for each new head commit.
+`trimToFit` now favours the diff over boilerplate: data files and lockfiles are dropped before hand-written files, then the largest remaining files, and dropped hand-written files that still fit are restored (smallest first) so a tiny manifest is never left out beside a huge generated/data file. Files excluded by `.gitattributes` (`linguist-generated` or `-diff`, read from the root file and nested `<dir>/.gitattributes` files for directories with changed files, deeper files overriding shallower ones) are left out before trimming, are not counted against `max_diff_bytes`, are not listed in the too-large PR notice, and are named to the reviewer in the prompt as changed-but-not-shown. The notice is one comment per PR, updated in place for each new head commit.
 
 This supersedes the largest-first-only statements above.

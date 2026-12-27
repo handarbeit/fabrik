@@ -70,6 +70,9 @@ type fakeReviewer struct {
 	// (no attributes file).
 	gitattrData []byte
 	gitattrErr  error
+	// gitattrByPath overrides FetchFileAtRef's response for specific nested
+	// .gitattributes paths (for example "gen/.gitattributes").
+	gitattrByPath map[string][]byte
 
 	// commitParents/commitMessages/parentsErr/behindBy/behindErr control FetchCommit
 	// and FetchCommitsBehind (#2066). An unlisted commit's parents read is an
@@ -166,6 +169,9 @@ func (f *fakeReviewer) FetchFileAtRef(owner, repo, path, ref string) ([]byte, er
 		}
 		return f.gitattrData, nil
 	default:
+		if data, ok := f.gitattrByPath[path]; ok {
+			return data, nil
+		}
 		return f.git.fileAtRef(owner, repo, path, ref)
 	}
 }
@@ -2211,6 +2217,56 @@ func TestReviewPR_GitAttributesGeneratedFileLeftOutOfReviewAndSize(t *testing.T)
 	}
 	if client.addCommentCount() != 0 {
 		t.Errorf("notices posted = %d, want 0 — a generated file is not omitted", client.addCommentCount())
+	}
+}
+
+// A nested <dir>/.gitattributes marks files generated just like the root
+// file, and applies only under its own directory.
+func TestReviewPR_NestedGitAttributesGeneratedFileLeftOutOfReview(t *testing.T) {
+	client := newFakeReviewer()
+	huge := strings.Repeat("x", 5000)
+	client.diff = "diff --git a/gen/schema.go b/gen/schema.go\n" +
+		"--- a/gen/schema.go\n" +
+		"+++ b/gen/schema.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+" + huge + "\n" +
+		"diff --git a/pkg/code.go b/pkg/code.go\n" +
+		"--- a/pkg/code.go\n" +
+		"+++ b/pkg/code.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new code\n"
+	client.gitattrByPath = map[string][]byte{"gen/.gitattributes": []byte("* linguist-generated\n")}
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the code."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	cfg := Config{MaxDiffBytes: 1000}
+	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	calls := claude.callsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("claude called %d times, want 1", len(calls))
+	}
+	if len(calls[0].OmittedGeneratedPaths) != 1 || calls[0].OmittedGeneratedPaths[0] != "gen/schema.go" {
+		t.Errorf("OmittedGeneratedPaths = %v, want the nested generated file named as changed-but-not-shown", calls[0].OmittedGeneratedPaths)
+	}
+	if len(calls[0].OmittedTrimmedPaths) != 0 {
+		t.Errorf("OmittedTrimmedPaths = %v, want none — the generated file must not count toward max_diff_bytes", calls[0].OmittedTrimmedPaths)
+	}
+	saw := false
+	for _, c := range client.fileAtRefCallArgs() {
+		if c.path == "gen/.gitattributes" && c.ref == "basesha" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Errorf("FetchFileAtRef was never called for gen/.gitattributes at the base ref")
 	}
 }
 
