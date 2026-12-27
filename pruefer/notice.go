@@ -24,6 +24,11 @@ func diffTooLargeMarker(headSHA string) string {
 	return fmt.Sprintf("<!-- pruefer:diff-too-large:%s -->", headSHA)
 }
 
+// diffTooLargeMarkerPrefix identifies any too-large notice on a PR, whatever
+// head SHA its marker names, so a later push edits the one existing notice in
+// place instead of posting another comment (#2668).
+const diffTooLargeMarkerPrefix = "<!-- pruefer:diff-too-large:"
+
 // alreadyNoticedTooLarge reports whether comments already contains a
 // too-large notice for headSHA — Pruefer's GitHub-derived idempotency check
 // (no local state; see adrs/1113-pruefer-v1-architecture.md), mirroring
@@ -36,6 +41,35 @@ func alreadyNoticedTooLarge(comments []gh.Comment, headSHA string) bool {
 		}
 	}
 	return false
+}
+
+// findDiffTooLargeNotice returns the PR's existing too-large notice comment,
+// if any, whatever head SHA it was written for.
+func findDiffTooLargeNotice(comments []gh.Comment) *gh.Comment {
+	for i := range comments {
+		if strings.Contains(comments[i].Body, diffTooLargeMarkerPrefix) {
+			return &comments[i]
+		}
+	}
+	return nil
+}
+
+// postOrUpdateDiffTooLargeNotice keeps at most ONE notice comment per PR,
+// kept current (#2668): when a notice already exists it edits that comment in
+// place with the new body (and so the new head SHA's marker); otherwise it
+// posts a new comment. The caller has already checked
+// alreadyNoticedTooLarge, so an unchanged head costs no API write.
+func postOrUpdateDiffTooLargeNotice(client GitHubCommenter, owner, repo string, prNumber int, comments []gh.Comment, body string) error {
+	if existing := findDiffTooLargeNotice(comments); existing != nil {
+		if err := client.UpdateComment(owner, repo, existing.DatabaseID, body); err != nil {
+			return fmt.Errorf("updating diff-too-large notice comment %d: %w", existing.DatabaseID, err)
+		}
+		return nil
+	}
+	if _, err := client.AddComment(owner, repo, prNumber, body); err != nil {
+		return fmt.Errorf("posting diff-too-large notice: %w", err)
+	}
+	return nil
 }
 
 // buildDiffUnavailableNoticeBody renders the PR comment posted when
@@ -68,10 +102,7 @@ func postDiffUnavailableNoticeOnce(client GitHubCommenter, owner, repo string, p
 	if alreadyNoticedTooLarge(comments, headSHA) {
 		return nil
 	}
-	if _, err := client.AddComment(owner, repo, prNumber, buildDiffUnavailableNoticeBody(headSHA)); err != nil {
-		return fmt.Errorf("posting diff-unavailable notice: %w", err)
-	}
-	return nil
+	return postOrUpdateDiffTooLargeNotice(client, owner, repo, prNumber, comments, buildDiffUnavailableNoticeBody(headSHA))
 }
 
 // buildDiffTooLargeAfterFetchNoticeBody renders the PR comment posted when a
@@ -103,7 +134,7 @@ func buildDiffTooLargeAfterFetchNoticeBody(headSHA string, totalBytes, maxBytes 
 		b.WriteString("\n")
 	}
 	if len(trimmedPaths) > 0 {
-		b.WriteString("Omitted by size trimming (largest files first):\n")
+		b.WriteString("Omitted by size trimming (generated and data files first, then largest files):\n")
 		for _, p := range trimmedPaths {
 			fmt.Fprintf(&b, "- %s\n", p)
 		}
@@ -129,8 +160,5 @@ func postDiffTooLargeAfterFetchNoticeOnce(client GitHubCommenter, owner, repo st
 		return nil
 	}
 	body := buildDiffTooLargeAfterFetchNoticeBody(headSHA, totalBytes, maxBytes, excludedPaths, trimmedPaths, reviewed)
-	if _, err := client.AddComment(owner, repo, prNumber, body); err != nil {
-		return fmt.Errorf("posting diff-too-large-after-fetch notice: %w", err)
-	}
-	return nil
+	return postOrUpdateDiffTooLargeNotice(client, owner, repo, prNumber, comments, body)
 }

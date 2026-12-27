@@ -65,6 +65,12 @@ type fakeReviewer struct {
 	repoSkillErr       error
 	repoSkillOnlyAtRef string
 
+	// gitattrData/gitattrErr control FetchFileAtRef's response for
+	// #2668's .gitattributes path. Nil data (the default) means gh.ErrNotFound
+	// (no attributes file).
+	gitattrData []byte
+	gitattrErr  error
+
 	// commitParents/commitMessages/parentsErr/behindBy/behindErr control FetchCommit
 	// and FetchCommitsBehind (#2066). An unlisted commit's parents read is an
 	// error (nothing in an existing test should reach it); behindBy defaults
@@ -151,6 +157,14 @@ func (f *fakeReviewer) FetchFileAtRef(owner, repo, path, ref string) ([]byte, er
 			return nil, gh.ErrNotFound
 		}
 		return f.repoSkillData, nil
+	case gitAttributesPath:
+		if f.gitattrErr != nil {
+			return nil, f.gitattrErr
+		}
+		if f.gitattrData == nil {
+			return nil, gh.ErrNotFound
+		}
+		return f.gitattrData, nil
 	default:
 		return f.git.fileAtRef(owner, repo, path, ref)
 	}
@@ -1289,11 +1303,11 @@ func TestReviewPR_ResolvesRepoConfigAtBaseRef_NotHead(t *testing.T) {
 	}
 
 	calls := client.fileAtRefCallArgs()
-	// ReviewPR now fetches both the repo-resident config (#1642) and the
-	// review-guidance skill (#1446) via FetchFileAtRef — two calls, one per
-	// path, both required to target the base ref.
-	if len(calls) != 2 {
-		t.Fatalf("FetchFileAtRef called %d times, want 2 (repo config + review skill)", len(calls))
+	// ReviewPR fetches the repo-resident config (#1642), the review-guidance
+	// skill (#1446) and .gitattributes (#2668) via FetchFileAtRef — three
+	// calls, one per path, all required to target the base ref.
+	if len(calls) != 3 {
+		t.Fatalf("FetchFileAtRef called %d times, want 3 (repo config + review skill + .gitattributes)", len(calls))
 	}
 	seenPaths := map[string]bool{}
 	for _, c := range calls {
@@ -1307,6 +1321,9 @@ func TestReviewPR_ResolvesRepoConfigAtBaseRef_NotHead(t *testing.T) {
 	}
 	if !seenPaths[DefaultReviewSkillPath] {
 		t.Errorf("FetchFileAtRef was never called with path %q", DefaultReviewSkillPath)
+	}
+	if !seenPaths[gitAttributesPath] {
+		t.Errorf("FetchFileAtRef was never called with path %q", gitAttributesPath)
 	}
 }
 
@@ -2117,5 +2134,124 @@ func TestReviewPR_ThreadsPastFiftyReachThePrompt(t *testing.T) {
 		if th.IsResolved {
 			t.Errorf("resolved thread %s kept while 35 unresolved threads exist", th.ID)
 		}
+	}
+}
+
+// #2668 acceptance: a file marked linguist-generated in .gitattributes is
+// neither reviewed nor listed as omitted, and does not count toward
+// max_diff_bytes.
+func TestReviewPR_GitAttributesGeneratedFileLeftOutOfReviewAndSize(t *testing.T) {
+	client := newFakeReviewer()
+	huge := strings.Repeat("x", 5000)
+	client.diff = "diff --git a/rulings/labels/faithfulness.jsonl b/rulings/labels/faithfulness.jsonl\n" +
+		"--- a/rulings/labels/faithfulness.jsonl\n" +
+		"+++ b/rulings/labels/faithfulness.jsonl\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+" + huge + "\n" +
+		"diff --git a/specs/2300-open-questions.md b/specs/2300-open-questions.md\n" +
+		"--- a/specs/2300-open-questions.md\n" +
+		"+++ b/specs/2300-open-questions.md\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new question\n"
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the spec."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	cfg := Config{MaxDiffBytes: 1000}
+	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	calls := claude.callsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("claude called %d times, want 1", len(calls))
+	}
+	if len(calls[0].OmittedExcludedPaths) != 0 || len(calls[0].OmittedTrimmedPaths) != 0 {
+		t.Errorf("omitted excluded=%+v trimmed=%+v, want none — a generated file is not omitted",
+			calls[0].OmittedExcludedPaths, calls[0].OmittedTrimmedPaths)
+	}
+	prompt := buildReviewPrompt(calls[0])
+	if strings.Contains(prompt, "faithfulness.jsonl") {
+		t.Error("prompt names the generated file; it must not be reviewed")
+	}
+	if calls[0].Staged == nil {
+		t.Fatal("ReviewRequest.Staged = nil, want the staged diff of the hand-written file")
+	}
+	var stagedPaths []string
+	for _, e := range calls[0].Staged.Entries {
+		stagedPaths = append(stagedPaths, e.Path)
+	}
+	if len(stagedPaths) != 1 || stagedPaths[0] != "specs/2300-open-questions.md" {
+		t.Errorf("staged paths = %v, want only the hand-written spec", stagedPaths)
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0 — a generated file is not omitted", client.addCommentCount())
+	}
+}
+
+// A diff whose every file is marked generated has nothing to review.
+func TestReviewPR_AllFilesGenerated_Skipped(t *testing.T) {
+	client := newFakeReviewer()
+	client.diff = "diff --git a/data/corpus.jsonl b/data/corpus.jsonl\n" +
+		"--- a/data/corpus.jsonl\n" +
+		"+++ b/data/corpus.jsonl\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new\n"
+	client.gitattrData = []byte("data/*.jsonl -diff\n")
+	claude := &mockClaudeInvoker{}
+	clone, cloneCalls := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
+		t.Error("an all-generated diff must skip before cloning or invoking claude")
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// #2668 acceptance: repeated pushes over max_diff_bytes keep ONE notice
+// comment, updated in place for each new head.
+func TestReviewPR_RepeatedPushesUpdateOneDiffTooLargeNotice(t *testing.T) {
+	client := newFakeReviewer()
+	client.diff = hugeNoExclusionDiff()
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the code file only."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+	cfg := Config{MaxDiffBytes: 1000}
+
+	for _, sha := range []string{"sha1", "sha2", "sha3"} {
+		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: sha}
+		outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+		if !outcome.Reviewed || outcome.Err != nil {
+			t.Fatalf("push %s: outcome = %+v, want Reviewed=true, Err=nil", sha, outcome)
+		}
+	}
+	if client.addCommentCount() != 1 {
+		t.Errorf("addCommentCount = %d, want 1 notice comment across 3 pushes", client.addCommentCount())
+	}
+	if len(client.updatedBodies) != 2 {
+		t.Errorf("updatedBodies = %d, want 2 in-place edits after the first post", len(client.updatedBodies))
+	}
+	notice := findDiffTooLargeNotice(client.comments)
+	if notice == nil {
+		t.Fatal("no diff-too-large notice comment found")
+	}
+	if !strings.Contains(notice.Body, diffTooLargeMarker("sha3")) {
+		t.Errorf("notice body does not carry the latest head marker: %q", notice.Body)
+	}
+	if strings.Contains(notice.Body, diffTooLargeMarker("sha1")) {
+		t.Errorf("notice body still carries the first head marker: %q", notice.Body)
 	}
 }

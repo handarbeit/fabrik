@@ -1,6 +1,7 @@
 package pruefer
 
 import (
+	"path"
 	"sort"
 	"strings"
 
@@ -167,9 +168,36 @@ func filterExcludedPaths(blocks []diffFileBlock, patterns []string) (kept, dropp
 	return kept, dropped
 }
 
+// isDataFilePath reports whether p is generated data or a lockfile rather
+// than hand-written source or docs. #2668: trimToFit drops these first so the
+// remaining budget goes to content that benefits from a model's review.
+func isDataFilePath(p string) bool {
+	name := strings.ToLower(path.Base(p))
+	if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".json") ||
+		strings.HasSuffix(name, ".lock") || name == "go.sum" || name == "bun.lockb" {
+		return true
+	}
+	return false
+}
+
+// trimTier orders blocks for trimming: generated data files (0) go before
+// hand-written code and docs (1), so a large generated .jsonl never outlasts a
+// smaller hand-written .md.
+func trimTier(b diffFileBlock) int {
+	if isDataFilePath(b.Path) {
+		return 0
+	}
+	return 1
+}
+
 // trimToFit greedily drops the largest remaining blocks (by raw byte length,
 // descending) until preambleBytes plus the kept blocks' total is at or under
 // maxBytes. Original relative order is preserved in both kept and dropped.
+//
+// #2668: data files and lockfiles (isDataFilePath) are dropped before
+// hand-written source and docs, and the largest-first order applies within
+// each tier. Files a repo's .gitattributes marks generated never reach this
+// function — they are filtered out of the review and the size count first.
 //
 // fits is true only when at least one block survives the drop AND the total
 // then fits — dropping every block to satisfy the cap isn't "reviewed the
@@ -193,7 +221,13 @@ func trimToFit(blocks []diffFileBlock, preambleBytes, maxBytes int64) (kept, dro
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(i, j int) bool { return len(blocks[order[i]].Raw) > len(blocks[order[j]].Raw) })
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := blocks[order[i]], blocks[order[j]]
+		if ta, tb := trimTier(a), trimTier(b); ta != tb {
+			return ta < tb
+		}
+		return len(a.Raw) > len(b.Raw)
+	})
 
 	drop := make(map[int]bool, len(blocks))
 	for _, idx := range order {

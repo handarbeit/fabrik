@@ -131,3 +131,79 @@ func TestNoticeMarkerContractWithEngine(t *testing.T) {
 		})
 	}
 }
+
+// #2668 acceptance: a PR pushed 20 times with the same omissions keeps ONE
+// notice comment, updated in place for each new head SHA.
+func TestPostDiffTooLargeAfterFetchNoticeOnce_TwentyPushesOneNoticeUpdatedInPlace(t *testing.T) {
+	f := &fakeCommenter{}
+	omissions := func() ([]string, []string) { return []string{"vendor/x.go"}, []string{"huge.jsonl"} }
+	for i := 0; i < 20; i++ {
+		sha := fmt.Sprintf("sha%02d", i)
+		ex, tr := omissions()
+		if err := postDiffTooLargeAfterFetchNoticeOnce(f, "owner", "repo", 1, sha, 6000, 1000, ex, tr, true); err != nil {
+			t.Fatalf("push %d: %v", i, err)
+		}
+	}
+	if f.addCommentCount() != 1 {
+		t.Errorf("addCommentCount = %d, want 1 (only the first push posts a comment)", f.addCommentCount())
+	}
+	if len(f.updatedBodies) != 19 {
+		t.Errorf("updatedBodies = %d, want 19 (each later push edits the same comment)", len(f.updatedBodies))
+	}
+	if len(f.comments) != 1 {
+		t.Fatalf("comments = %d, want exactly 1 notice comment", len(f.comments))
+	}
+	if !strings.Contains(f.comments[0].Body, diffTooLargeMarker("sha19")) {
+		t.Errorf("final notice body does not carry the latest head SHA marker: %q", f.comments[0].Body)
+	}
+	if strings.Contains(f.comments[0].Body, diffTooLargeMarker("sha00")) {
+		t.Errorf("final notice body still carries the first head SHA marker: %q", f.comments[0].Body)
+	}
+	if !strings.Contains(f.comments[0].Body, "huge.jsonl") {
+		t.Errorf("final notice body lost the omitted file list: %q", f.comments[0].Body)
+	}
+}
+
+func TestPostDiffTooLargeAfterFetchNoticeOnce_SameHeadNoWrite(t *testing.T) {
+	f := &fakeCommenter{}
+	if err := postDiffTooLargeAfterFetchNoticeOnce(f, "owner", "repo", 1, "sha1", 6000, 1000, nil, []string{"huge.jsonl"}, true); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if err := postDiffTooLargeAfterFetchNoticeOnce(f, "owner", "repo", 1, "sha1", 6000, 1000, nil, []string{"huge.jsonl"}, true); err != nil {
+		t.Fatalf("second: %v", err)
+	}
+	if f.addCommentCount() != 1 || len(f.updatedBodies) != 0 {
+		t.Errorf("add=%d updated=%d, want 1/0 for an unchanged head", f.addCommentCount(), len(f.updatedBodies))
+	}
+}
+
+func TestPostDiffUnavailableNoticeOnce_UpdatesExistingAfterFetchNotice(t *testing.T) {
+	f := &fakeCommenter{comments: []gh.Comment{
+		{DatabaseID: 7, Body: buildDiffTooLargeAfterFetchNoticeBody("sha1", 6000, 1000, nil, []string{"huge.jsonl"}, true)},
+	}}
+	if err := postDiffUnavailableNoticeOnce(f, "owner", "repo", 1, "sha2"); err != nil {
+		t.Fatalf("postDiffUnavailableNoticeOnce: %v", err)
+	}
+	if f.addCommentCount() != 0 {
+		t.Errorf("addCommentCount = %d, want 0 — the existing notice is edited in place", f.addCommentCount())
+	}
+	if len(f.updatedBodies) != 1 || len(f.updatedIDs) != 1 || f.updatedIDs[0] != 7 {
+		t.Errorf("updatedIDs = %v, want [7]", f.updatedIDs)
+	}
+	if !strings.Contains(f.comments[0].Body, diffTooLargeMarker("sha2")) {
+		t.Errorf("updated body = %q, want the new head SHA marker", f.comments[0].Body)
+	}
+}
+
+func TestPostOrUpdateDiffTooLargeNotice_UpdateErrorPropagates(t *testing.T) {
+	f := &fakeCommenter{
+		comments:  []gh.Comment{{DatabaseID: 9, Body: buildDiffUnavailableNoticeBody("sha1")}},
+		updateErr: fmt.Errorf("rate limited"),
+	}
+	if err := postDiffTooLargeAfterFetchNoticeOnce(f, "owner", "repo", 1, "sha2", 6000, 1000, nil, []string{"huge.jsonl"}, true); err == nil {
+		t.Fatal("expected the update error to propagate")
+	}
+	if f.addCommentCount() != 0 {
+		t.Error("a failed update must not fall back to posting a duplicate notice")
+	}
+}
