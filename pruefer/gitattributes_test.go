@@ -82,4 +82,16 @@ func TestExcludedByGitAttributes_TracksGeneratedAndDiffIndependently(t *testing.
 	if excludedByGitAttributes(rules, "docs/a.md") {
 		t.Error("docs/a.md must not be excluded after a later diff rule clears -diff")
 	}
+	rules = parseGitAttributes([]byte("* -diff\n*.go diff=golang\n"))
+	if excludedByGitAttributes(rules, "pkg/a.go") {
+		t.Error("pkg/a.go must not be excluded when diff=golang clears -diff")
+	}
+	rules = parseGitAttributes([]byte("gen/** linguist-generated\n*.go !linguist-generated\n"))
+	if excludedByGitAttributes(rules, "gen/a.go") {
+		t.Error("gen/a.go must not be excluded after !linguist-generated resets the attribute")
+	}
+	rules = parseGitAttributes([]byte("* -diff\n*.md !diff\n"))
+	if excludedByGitAttributes(rules, "docs/a.md") {
+		t.Error("docs/a.md must not be excluded after !diff resets the attribute")
+	}
 }

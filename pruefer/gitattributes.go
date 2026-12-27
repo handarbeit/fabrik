@@ -17,6 +17,7 @@ const (
 	attrUnset int8 = iota
 	attrTrue
 	attrFalse
+	attrReset // explicitly unspecified (!attr)
 )
 
 // gitAttributesRule is one line of .gitattributes that mentions either
@@ -60,10 +61,19 @@ func parseGitAttributes(data []byte) []gitAttributesRule {
 				generated = attrTrue
 			case "-linguist-generated", "linguist-generated=false":
 				generated = attrFalse
+			case "!linguist-generated":
+				generated = attrReset
 			case "-diff", "diff=false", "binary":
 				binary = attrTrue
 			case "diff", "diff=true":
 				binary = attrFalse
+			case "!diff":
+				binary = attrReset
+			default:
+				// diff=<driver> (anything except false) enables diff and clears -diff.
+				if strings.HasPrefix(attr, "diff=") {
+					binary = attrFalse
+				}
 			}
 		}
 		if generated == attrUnset && binary == attrUnset {
@@ -97,11 +107,15 @@ func excludedByGitAttributes(rules []gitAttributesRule, filePath string) bool {
 		if !gitAttributesMatch(r.pattern, filePath) {
 			continue
 		}
-		if r.generated != attrUnset {
-			generated = r.generated == attrTrue
+		if r.generated == attrTrue {
+			generated = true
+		} else if r.generated == attrFalse || r.generated == attrReset {
+			generated = false
 		}
-		if r.binary != attrUnset {
-			binary = r.binary == attrTrue
+		if r.binary == attrTrue {
+			binary = true
+		} else if r.binary == attrFalse || r.binary == attrReset {
+			binary = false
 		}
 	}
 	return generated || binary
