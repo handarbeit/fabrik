@@ -300,3 +300,83 @@ func TestPathsOf(t *testing.T) {
 		t.Errorf("pathsOf = %+v, want [a.go, b.go]", got)
 	}
 }
+
+// #2668: a large generated .jsonl and a smaller hand-written .md both push
+// the diff over the cap. The .jsonl must be trimmed first so the .md is
+// reviewed, even though the .md is not the largest of the two.
+func TestTrimToFit_DataFilesDroppedBeforeHandWrittenDocs(t *testing.T) {
+	blocks := []diffFileBlock{
+		{Path: "specs/2300-open-questions.md", Raw: strings.Repeat("d", 200)},
+		{Path: "rulings/labels/faithfulness.jsonl", Raw: strings.Repeat("g", 100)},
+	}
+	kept, dropped, fits := trimToFit(blocks, 0, 250)
+	if !fits {
+		t.Fatalf("fits = false, want true (dropping the 100-byte .jsonl leaves 200 bytes under the 250-byte cap)")
+	}
+	if len(dropped) != 1 || dropped[0].Path != "rulings/labels/faithfulness.jsonl" {
+		t.Fatalf("dropped = %+v, want exactly the .jsonl data file", dropped)
+	}
+	if len(kept) != 1 || kept[0].Path != "specs/2300-open-questions.md" {
+		t.Errorf("kept = %+v, want the hand-written .md reviewed", kept)
+	}
+}
+
+func TestTrimToFit_LockfilesAndJsonDroppedBeforeSource(t *testing.T) {
+	blocks := []diffFileBlock{
+		{Path: "pkg/handler.go", Raw: strings.Repeat("s", 200)},
+		{Path: "package-lock.json", Raw: strings.Repeat("l", 100)},
+		{Path: "go.sum", Raw: strings.Repeat("g", 100)},
+	}
+	kept, dropped, fits := trimToFit(blocks, 0, 250)
+	if !fits {
+		t.Fatalf("fits = false, want true (dropping lockfiles leaves the source file under cap)")
+	}
+	if len(kept) != 1 || kept[0].Path != "pkg/handler.go" {
+		t.Errorf("kept = %+v, want only pkg/handler.go", kept)
+	}
+	if len(dropped) != 2 {
+		t.Errorf("dropped = %+v, want both lockfiles dropped before source", dropped)
+	}
+}
+
+func TestTrimToFit_RestoresSmallDroppedFilesThatFit(t *testing.T) {
+	blocks := []diffFileBlock{
+		{Path: "huge.go", Raw: strings.Repeat("h", 600)},
+		{Path: "package.json", Raw: strings.Repeat("p", 1)},
+		{Path: "main.go", Raw: strings.Repeat("m", 1)},
+	}
+	kept, dropped, fits := trimToFit(blocks, 0, 500)
+	if !fits {
+		t.Fatal("fits = false, want true with small hand-written files restored")
+	}
+	if len(kept) != 2 || kept[0].Path != "package.json" || kept[1].Path != "main.go" {
+		t.Errorf("kept = %+v, want package.json and main.go restored", kept)
+	}
+	if len(dropped) != 1 || dropped[0].Path != "huge.go" {
+		t.Errorf("dropped = %+v, want only huge.go", dropped)
+	}
+
+	only := []diffFileBlock{
+		{Path: "huge.go", Raw: strings.Repeat("h", 600)},
+		{Path: "package.json", Raw: strings.Repeat("p", 1)},
+	}
+	kept, dropped, fits = trimToFit(only, 0, 500)
+	if !fits || len(kept) != 1 || kept[0].Path != "package.json" || len(dropped) != 1 || dropped[0].Path != "huge.go" {
+		t.Errorf("trimToFit(huge+manifest) = kept=%+v dropped=%+v fits=%v, want package.json kept, huge.go dropped, fits=true", kept, dropped, fits)
+	}
+}
+
+func TestIsDataFilePath(t *testing.T) {
+	data := []string{"a.jsonl", "dir/b.json", "yarn.lock", "Cargo.lock", "go.sum", "x/bun.lockb", "pnpm-lock.yaml"}
+	for _, p := range data {
+		if !isDataFilePath(p) {
+			t.Errorf("isDataFilePath(%q) = false, want true", p)
+		}
+	}
+	code := []string{"cmd/main.go", "app.tsx", "README.md", "docs/spec.md", "lock.go", "package.json", "web/tsconfig.json"}
+	for _, p := range code {
+		if isDataFilePath(p) {
+			t.Errorf("isDataFilePath(%q) = true, want false", p)
+		}
+	}
+}

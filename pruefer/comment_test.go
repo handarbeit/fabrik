@@ -10,13 +10,16 @@ import (
 
 // fakeCommenter implements GitHubCommenter in-memory for tests.
 type fakeCommenter struct {
-	mu          sync.Mutex
-	comments    []gh.Comment
-	fetchErr    error
-	reactErr    error
-	addErr      error
-	addedBodies []string
-	nextAddID   int
+	mu            sync.Mutex
+	comments      []gh.Comment
+	fetchErr      error
+	reactErr      error
+	addErr        error
+	updateErr     error
+	addedBodies   []string
+	updatedBodies []string
+	updatedIDs    []int
+	nextAddID     int
 	// commentFetches counts FetchIssueComments calls (#1952: the per-PR
 	// comment read the memo exists to avoid).
 	commentFetches int
@@ -42,7 +45,7 @@ func (f *fakeCommenter) AddComment(owner, repo string, issueNumber int, body str
 	}
 	f.nextAddID++
 	f.addedBodies = append(f.addedBodies, body)
-	f.comments = append(f.comments, gh.Comment{DatabaseID: f.nextAddID, Body: body})
+	f.comments = append(f.comments, gh.Comment{DatabaseID: f.nextAddID, Author: "pruefer-bot[bot]", Body: body})
 	return f.nextAddID, nil
 }
 
@@ -50,6 +53,22 @@ func (f *fakeCommenter) addCommentCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.addedBodies)
+}
+
+func (f *fakeCommenter) UpdateComment(owner, repo string, commentDatabaseID int, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	f.updatedIDs = append(f.updatedIDs, commentDatabaseID)
+	f.updatedBodies = append(f.updatedBodies, body)
+	for i := range f.comments {
+		if f.comments[i].DatabaseID == commentDatabaseID {
+			f.comments[i].Body = body
+		}
+	}
+	return nil
 }
 
 func (f *fakeCommenter) AddCommentReaction(owner, repo string, commentDatabaseID int, content string) error {

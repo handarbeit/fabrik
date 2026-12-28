@@ -59,7 +59,7 @@ Precedence is flag, then environment variable, then YAML, then default. The defa
 | `model` | `sonnet` | Claude model used for reviews. |
 | `effort` | `medium` | `low`, `medium`, `high` or `max`. |
 | `concurrency_cap` | `3` | Maximum simultaneous `claude` reviews. |
-| `max_diff_bytes` | `500000` | Diff size above which Pruefer trims the largest files and reviews the rest. |
+| `max_diff_bytes` | `500000` | Diff size above which Pruefer trims data files and lockfiles first, then the largest files, and reviews the rest. |
 | `watched_repos` | none | Optional filter that narrows the installed repos to a subset. |
 | `served_accounts` | none | Optional allowlist of account logins. An installation outside it is removed. |
 | `excluded_authors`, `excluded_labels`, `excluded_paths` | none | Skip PRs by author or label, and exclude files by glob from the review. |

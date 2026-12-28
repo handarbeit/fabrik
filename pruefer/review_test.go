@@ -65,6 +65,18 @@ type fakeReviewer struct {
 	repoSkillErr       error
 	repoSkillOnlyAtRef string
 
+	// gitattrData/gitattrErr control FetchFileAtRef's response for
+	// #2668's .gitattributes path. Nil data (the default) means gh.ErrNotFound
+	// (no attributes file).
+	gitattrData []byte
+	gitattrErr  error
+	// gitattrByPath overrides FetchFileAtRef's response for specific nested
+	// .gitattributes paths (for example "gen/.gitattributes").
+	gitattrByPath map[string][]byte
+	// gitattrErrByPath injects a read error for specific nested .gitattributes
+	// paths, order-independently, to test failure handling.
+	gitattrErrByPath map[string]error
+
 	// commitParents/commitMessages/parentsErr/behindBy/behindErr control FetchCommit
 	// and FetchCommitsBehind (#2066). An unlisted commit's parents read is an
 	// error (nothing in an existing test should reach it); behindBy defaults
@@ -151,7 +163,21 @@ func (f *fakeReviewer) FetchFileAtRef(owner, repo, path, ref string) ([]byte, er
 			return nil, gh.ErrNotFound
 		}
 		return f.repoSkillData, nil
+	case gitAttributesPath:
+		if f.gitattrErr != nil {
+			return nil, f.gitattrErr
+		}
+		if f.gitattrData == nil {
+			return nil, gh.ErrNotFound
+		}
+		return f.gitattrData, nil
 	default:
+		if err, ok := f.gitattrErrByPath[path]; ok {
+			return nil, err
+		}
+		if data, ok := f.gitattrByPath[path]; ok {
+			return data, nil
+		}
 		return f.git.fileAtRef(owner, repo, path, ref)
 	}
 }
@@ -345,7 +371,7 @@ func TestReviewPR_EligiblePR_SubmitsExactlyOneReview(t *testing.T) {
 	}}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", Title: "Add feature"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", Title: "Add feature"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed {
@@ -365,7 +391,7 @@ func TestReviewPR_EligiblePR_SubmitsExactlyOneReview(t *testing.T) {
 	}
 	call := client.submitCalls[0]
 	// No diff text in this fixture, so nothing is staged and coverage is partial (#2190).
-	if call.commitSHA != "sha1" || call.body != "Looks fine, one nit.\n\nPRUEFER_COVERAGE: partial — no staged diff\n\n<!-- pruefer:findings inline=unknown body=unknown coverage=partial -->" {
+	if call.commitSHA != "1111111" || call.body != "Looks fine, one nit.\n\nPRUEFER_COVERAGE: partial — no staged diff\n\n<!-- pruefer:findings inline=unknown body=unknown coverage=partial -->" {
 		t.Errorf("submitCall = %+v", call)
 	}
 	if call.event != gh.ReviewEventComment {
@@ -385,7 +411,7 @@ func TestReviewPR_SeverityAboveThreshold_SubmitsRequestChanges(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{RequestChangesThreshold: SeverityHigh}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -407,7 +433,7 @@ func TestReviewPR_SeverityBelowThreshold_SubmitsComment(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{RequestChangesThreshold: SeverityHigh}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -429,7 +455,7 @@ func TestReviewPR_ToggleOff_CriticalFindingStillSubmitsComment(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -464,13 +490,13 @@ func TestReviewPR_FixedThenReReviewed_DoesNotReBlock(t *testing.T) {
 	clone, _ := fakeClone(t, nil)
 	cfg := Config{RequestChangesThreshold: SeverityHigh}
 
-	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome1 := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr1, nil)
 	if !outcome1.Reviewed || outcome1.Err != nil {
 		t.Fatalf("first outcome = %+v, want Reviewed=true, Err=nil", outcome1)
 	}
 
-	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha2"}
+	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "2222222"}
 	outcome2 := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr2, nil)
 	if !outcome2.Reviewed || outcome2.Err != nil {
 		t.Fatalf("second outcome = %+v, want Reviewed=true, Err=nil", outcome2)
@@ -492,7 +518,7 @@ func TestReviewPR_PopulatesBaseBranchAndMaxWallTime(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", BaseRef: "main"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", BaseRef: "main"}
 	cfg := Config{MaxWallTime: 10 * time.Minute}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -513,11 +539,11 @@ func TestReviewPR_PopulatesBaseBranchAndMaxWallTime(t *testing.T) {
 
 func TestReviewPR_RepollSameSHA_DoesNotReReview(t *testing.T) {
 	client := newFakeReviewer()
-	client.reviews = []gh.PRReview{{Author: "pruefer-bot[bot]", CommitID: "sha1"}}
+	client.reviews = []gh.PRReview{{Author: "pruefer-bot[bot]", CommitID: "1111111"}}
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Skipped || outcome.Reason != SkipAlreadyReviewed {
@@ -549,7 +575,7 @@ func TestReviewPR_FiveConsecutivePolls_OnlyFirstReviews(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	for i := 1; i <= 5; i++ {
 		outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 		if i == 1 {
@@ -580,7 +606,7 @@ func TestReviewPR_WithoutTracker_BrokenGuardReReviewsIndefinitely(t *testing.T) 
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome1 := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 	outcome2 := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -608,7 +634,7 @@ func TestReviewPR_LocalTrackerBoundsLoopWhenGuardBroken(t *testing.T) {
 	clone, _ := fakeClone(t, nil)
 	tracker := NewReviewTracker()
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	for i := 1; i <= 5; i++ {
 		outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, tracker)
 		if i == 1 {
@@ -642,7 +668,7 @@ func TestReviewPR_LocalTrackerSurvivesDegradedFetchPRReviews(t *testing.T) {
 	clone, _ := fakeClone(t, nil)
 	tracker := NewReviewTracker()
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	first := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, tracker)
 	if !first.Reviewed || first.Err != nil {
 		t.Fatalf("first outcome = %+v, want Reviewed=true, Err=nil", first)
@@ -670,7 +696,7 @@ func TestReviewPR_FetchPRReviewsHardError_FailsClosedNoReview(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if outcome.Err == nil {
@@ -695,7 +721,7 @@ func TestReviewPR_DraftPR_Skipped(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", Draft: true}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", Draft: true}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Skipped || outcome.Reason != SkipDraft {
@@ -714,7 +740,7 @@ func TestReviewPR_SelfAuthored_Skipped(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "pruefer-bot[bot]", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "pruefer-bot[bot]", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Skipped || outcome.Reason != SkipSelfAuthored {
@@ -727,12 +753,12 @@ func TestReviewPR_SelfAuthored_Skipped(t *testing.T) {
 
 func TestReviewPR_ForceReview_BypassesAlreadyReviewed(t *testing.T) {
 	client := newFakeReviewer()
-	client.reviews = []gh.PRReview{{Author: "pruefer-bot[bot]", CommitID: "sha1"}}
+	client.reviews = []gh.PRReview{{Author: "pruefer-bot[bot]", CommitID: "1111111"}}
 	client.comments = []gh.Comment{{DatabaseID: 42, Body: "/pruefer review"}}
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed {
@@ -762,9 +788,9 @@ func TestReviewPR_ForceReview_BypassesLocalTracker(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 	tracker := NewReviewTracker()
-	tracker.Record("owner", "repo", 1, "sha1")
+	tracker.Record("owner", "repo", 1, "1111111")
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, tracker)
 
 	if !outcome.Reviewed {
@@ -785,7 +811,7 @@ func TestReviewPR_CadenceOnRequest_SkipsWithoutForceReview(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{Cadence: CadenceOnRequest}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -806,7 +832,7 @@ func TestReviewPR_CadenceOnRequest_ForceReviewStillWorks(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{Cadence: CadenceOnRequest}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -834,13 +860,13 @@ func TestReviewPR_CadenceOnce_SecondAutomaticPushIsSkipped(t *testing.T) {
 	clone, cloneCalls := fakeClone(t, nil)
 	cfg := Config{Cadence: CadenceOnce}
 
-	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	first := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr1, nil)
 	if !first.Reviewed {
 		t.Fatalf("first ReviewPR outcome = %+v, want Reviewed=true", first)
 	}
 
-	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha2"} // a new push
+	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "2222222"} // a new push
 	second := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr2, nil)
 	if !second.Skipped || second.Reason != SkipCadenceOnce {
 		t.Fatalf("second ReviewPR outcome = %+v, want Skipped with SkipCadenceOnce", second)
@@ -864,13 +890,13 @@ func TestReviewPR_CadenceOnce_ForcedReviewThenAutomaticPushIsSkipped(t *testing.
 	clone, cloneCalls := fakeClone(t, nil)
 	cfg := Config{Cadence: CadenceOnce}
 
-	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr1 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	forced := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr1, nil)
 	if !forced.Reviewed {
 		t.Fatalf("forced ReviewPR outcome = %+v, want Reviewed=true", forced)
 	}
 
-	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha2"}
+	pr2 := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "2222222"}
 	automatic := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr2, nil)
 	if !automatic.Skipped || automatic.Reason != SkipCadenceOnce {
 		t.Fatalf("automatic ReviewPR outcome = %+v, want Skipped with SkipCadenceOnce — a forced review must consume the once quota", automatic)
@@ -895,7 +921,7 @@ func TestReviewPR_RepoCadence_OverridesGlobalDefault(t *testing.T) {
 		client := newFakeReviewer()
 		claude := &mockClaudeInvoker{}
 		clone, cloneCalls := fakeClone(t, nil)
-		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 
 		outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "quiet-repo", pr, nil)
 
@@ -913,7 +939,7 @@ func TestReviewPR_RepoCadence_OverridesGlobalDefault(t *testing.T) {
 			return ReviewResult{Text: "Looks fine."}, nil
 		}}
 		clone, cloneCalls := fakeClone(t, nil)
-		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 
 		outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "other-repo", pr, nil)
 
@@ -941,7 +967,7 @@ func TestReviewPR_DiffTooLarge_Skipped(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 5} // "x diff content" is well over 5 bytes
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -962,7 +988,7 @@ func TestReviewPR_ExcludedPath_Skipped(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"docs/*"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -981,7 +1007,7 @@ func TestReviewPR_ClaudeFailure_PostsNothing(t *testing.T) {
 	}}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if outcome.Err == nil {
@@ -1000,7 +1026,7 @@ func TestReviewPR_CloneFailure_PostsNothing(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, fmt.Errorf("clone failed"))
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if outcome.Err == nil {
@@ -1020,7 +1046,7 @@ func TestReviewPR_SubmitFailure_ReturnsError(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if outcome.Err == nil {
@@ -1043,7 +1069,7 @@ func TestReviewPR_DiffTooLarge_FallbackAlsoFails_SkippedNoErr(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Skipped {
@@ -1074,7 +1100,7 @@ func TestReviewPR_DiffTooLarge_FallbackAlsoFails_PostsNoticeOnce(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	for i := 0; i < 3; i++ {
 		outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 		if !outcome.Skipped || outcome.Reason != SkipDiffTooLarge {
@@ -1099,7 +1125,7 @@ func TestReviewPR_DiffTooLarge_FallbackSucceeds_ReviewsUsingFallbackPaths(t *tes
 	}}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed {
@@ -1127,7 +1153,7 @@ func TestReviewPR_DiffTooLarge_FallbackSucceeds_ExcludedPathsSkip(t *testing.T) 
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"docs/*"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1152,7 +1178,7 @@ func TestReviewPR_GenericDiffFetchError_StillReturnsErr(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if outcome.Err == nil {
@@ -1177,7 +1203,7 @@ func TestReviewPR_FetchedThreadsReachReviewRequest(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1205,7 +1231,7 @@ func TestReviewPR_ThreadsTruncatedReachesReviewRequest(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1231,7 +1257,7 @@ func TestReviewPR_ThreadFetchError_DegradesWithoutFailingReview(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed {
@@ -1257,7 +1283,7 @@ func TestReviewPR_ExcludedAuthor_Skipped(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "dependabot[bot]", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "dependabot[bot]", HeadSHA: "1111111"}
 	cfg := Config{ExcludedAuthors: []string{"dependabot[bot]"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1289,11 +1315,11 @@ func TestReviewPR_ResolvesRepoConfigAtBaseRef_NotHead(t *testing.T) {
 	}
 
 	calls := client.fileAtRefCallArgs()
-	// ReviewPR now fetches both the repo-resident config (#1642) and the
-	// review-guidance skill (#1446) via FetchFileAtRef — two calls, one per
-	// path, both required to target the base ref.
-	if len(calls) != 2 {
-		t.Fatalf("FetchFileAtRef called %d times, want 2 (repo config + review skill)", len(calls))
+	// ReviewPR fetches the repo-resident config (#1642), the review-guidance
+	// skill (#1446) and .gitattributes (#2668) via FetchFileAtRef — three
+	// calls, one per path, all required to target the base ref.
+	if len(calls) != 3 {
+		t.Fatalf("FetchFileAtRef called %d times, want 3 (repo config + review skill + .gitattributes)", len(calls))
 	}
 	seenPaths := map[string]bool{}
 	for _, c := range calls {
@@ -1307,6 +1333,9 @@ func TestReviewPR_ResolvesRepoConfigAtBaseRef_NotHead(t *testing.T) {
 	}
 	if !seenPaths[DefaultReviewSkillPath] {
 		t.Errorf("FetchFileAtRef was never called with path %q", DefaultReviewSkillPath)
+	}
+	if !seenPaths[gitAttributesPath] {
+		t.Errorf("FetchFileAtRef was never called with path %q", gitAttributesPath)
 	}
 }
 
@@ -1328,7 +1357,7 @@ repo_rederivation_interval: 1s
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", BaseRef: "main"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", BaseRef: "main"}
 	operatorCfg := Config{Model: "sonnet", Effort: "high", WatchedRepos: []string{"owner/repo"}, MaxDerivedRepos: 200}
 	outcome := ReviewPR(context.Background(), client, claude, clone, operatorCfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1412,7 +1441,7 @@ func TestReviewPR_ReviewSkillAndGuidanceReachReviewRequest(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", BaseRef: "main"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", BaseRef: "main"}
 	cfg := Config{ReviewGuidance: "Prefer table-driven tests.", ReviewGuidanceMode: GuidanceModeAppend}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1448,7 +1477,7 @@ func TestReviewPR_ReviewSkillFetchError_DegradesWithoutFailingReview(t *testing.
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1", BaseRef: "main"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111", BaseRef: "main"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1494,7 +1523,7 @@ func TestReviewPR_FindingsMappedToChangedLines_PostsInlineComments(t *testing.T)
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1526,7 +1555,7 @@ func TestReviewPR_UnanchorableFinding_DemotedToBody(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1549,7 +1578,7 @@ func TestReviewPR_NoAnchorableFindings_BodyOnly(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1578,7 +1607,7 @@ func TestReviewPR_UnanchorableFinding_NeverPassedToSubmit(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
 	if !outcome.Reviewed || outcome.Err != nil {
@@ -1729,7 +1758,7 @@ func TestReviewPR_HugeExcludedFile_RemainderReviewed(t *testing.T) {
 	}}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 1000, ExcludedPaths: []string{"data/corpus.jsonl"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1765,7 +1794,7 @@ func TestReviewPR_PartialExclusion_ReviewsSurvivors(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"vendor/**"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1794,7 +1823,7 @@ func TestReviewPR_AllPathsExcluded_MultiFile_StillSkips(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"docs/*"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1847,7 +1876,7 @@ func TestReviewPR_AmbiguousPath_TerminalCheckAgreesWithPerFileFilter(t *testing.
 	claude := &mockClaudeInvoker{}
 	clone, cloneCalls := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"weird b/*"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1871,7 +1900,7 @@ func TestReviewPR_SizeOnlyTrim_NoExcludedPaths_ReviewsSurvivors(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 1000} // no ExcludedPaths at all
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1898,7 +1927,7 @@ func TestReviewPR_OmittedPaths_DisclosedInPromptAndNotice(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 1000, ExcludedPaths: []string{"data/corpus.jsonl"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -1921,6 +1950,51 @@ func TestReviewPR_OmittedPaths_DisclosedInPromptAndNotice(t *testing.T) {
 	}
 }
 
+// The nested-directory cap on .gitattributes reads is a deterministic limit,
+// not a transient failure: hitting it must not mark the outcome degraded.
+// Otherwise the memo forgets the result and every poll repeats the diff fetch
+// and the same 64 contents reads for as long as the head stays open.
+func TestReviewPR_GitAttributesDirCap_DoesNotDegradeOutcome(t *testing.T) {
+	client := newFakeReviewer()
+	client.gitattrData = []byte("*.pb.go linguist-generated\n")
+	var diff strings.Builder
+	for i := 0; i <= maxGitAttributesNestedDirs; i++ {
+		p := fmt.Sprintf("dir%03d/api.pb.go", i)
+		diff.WriteString("diff --git a/" + p + " b/" + p + "\n--- a/" + p + "\n+++ b/" + p + "\n@@ -1,1 +1,1 @@\n-old\n+new\n")
+	}
+	client.diff = diff.String()
+	claude := &mockClaudeInvoker{}
+	clone, cloneCalls := fakeClone(t, nil)
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if !outcome.Conclusive {
+		t.Error("outcome.Conclusive = false, want true: the nested-directory cap is deterministic and must be memoised")
+	}
+	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
+		t.Fatalf("clone=%d claude=%d, want 0/0 for an all-generated skip", cloneCalls.Load(), claude.callCount())
+	}
+}
+
+func TestReviewPR_GitAttributesReadError_DegradesOutcome(t *testing.T) {
+	client := newFakeReviewer()
+	client.gitattrErr = fmt.Errorf("rate limited")
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Looks fine."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	if outcome.Conclusive {
+		t.Error("outcome.Conclusive = true, want false when the .gitattributes read failed")
+	}
+}
+
 // TestReviewPR_CrossPathNoticeIdempotency pins AC5: at most one notice
 // exists per head SHA across both the diff-unavailable (#1427) and
 // diff-too-large-after-fetch (#1462) paths. A PR that hits the
@@ -1934,7 +2008,7 @@ func TestReviewPR_CrossPathNoticeIdempotency(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome1 := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 	if !outcome1.Skipped || outcome1.Reason != SkipDiffTooLarge {
 		t.Fatalf("first outcome = %+v, want Skipped SkipDiffTooLarge (diff-unavailable path)", outcome1)
@@ -1974,7 +2048,7 @@ func TestReviewPR_FindingOnExcludedFile_DemotedNotAnchored(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{ExcludedPaths: []string{"vendor/**"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 
@@ -2007,7 +2081,7 @@ func TestReviewPR_SizeSkip_LogsSelfDiagnosingMessage(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 5}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 	if !outcome.Skipped || outcome.Reason != SkipDiffTooLarge {
@@ -2052,7 +2126,7 @@ func TestReviewPR_TrimSuccess_LogsSelfDiagnosingMessage(t *testing.T) {
 	}}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	cfg := Config{MaxDiffBytes: 1000, ExcludedPaths: []string{"vendor/**"}}
 	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 	if !outcome.Reviewed {
@@ -2099,7 +2173,7 @@ func TestReviewPR_ThreadsPastFiftyReachThePrompt(t *testing.T) {
 	claude := &mockClaudeInvoker{}
 	clone, _ := fakeClone(t, nil)
 
-	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "sha1"}
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
 	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
 	if !outcome.Reviewed || outcome.Err != nil {
 		t.Fatalf("outcome = %+v", outcome)
@@ -2116,6 +2190,297 @@ func TestReviewPR_ThreadsPastFiftyReachThePrompt(t *testing.T) {
 	for _, th := range selected {
 		if th.IsResolved {
 			t.Errorf("resolved thread %s kept while 35 unresolved threads exist", th.ID)
+		}
+	}
+}
+
+// #2668 acceptance: a file marked linguist-generated in .gitattributes is
+// neither reviewed nor listed as omitted, and does not count toward
+// max_diff_bytes.
+func TestReviewPR_GitAttributesGeneratedFileLeftOutOfReviewAndSize(t *testing.T) {
+	client := newFakeReviewer()
+	huge := strings.Repeat("x", 5000)
+	client.diff = "diff --git a/rulings/labels/faithfulness.jsonl b/rulings/labels/faithfulness.jsonl\n" +
+		"--- a/rulings/labels/faithfulness.jsonl\n" +
+		"+++ b/rulings/labels/faithfulness.jsonl\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+" + huge + "\n" +
+		"diff --git a/specs/2300-open-questions.md b/specs/2300-open-questions.md\n" +
+		"--- a/specs/2300-open-questions.md\n" +
+		"+++ b/specs/2300-open-questions.md\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new question\n"
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the spec."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	cfg := Config{MaxDiffBytes: 1000}
+	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	calls := claude.callsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("claude called %d times, want 1", len(calls))
+	}
+	if len(calls[0].OmittedExcludedPaths) != 0 || len(calls[0].OmittedTrimmedPaths) != 0 {
+		t.Errorf("omitted excluded=%+v trimmed=%+v, want none — a generated file is not omitted",
+			calls[0].OmittedExcludedPaths, calls[0].OmittedTrimmedPaths)
+	}
+	if len(calls[0].OmittedGeneratedPaths) != 1 || calls[0].OmittedGeneratedPaths[0] != "rulings/labels/faithfulness.jsonl" {
+		t.Errorf("OmittedGeneratedPaths = %v, want the generated file named as changed-but-not-shown", calls[0].OmittedGeneratedPaths)
+	}
+	prompt := buildReviewPrompt(calls[0])
+	if !strings.Contains(prompt, "rulings/labels/faithfulness.jsonl (changed, marked generated by .gitattributes, not shown)") {
+		t.Errorf("prompt must name the generated file as changed-but-not-shown, got:\n%s", prompt)
+	}
+	if calls[0].Staged == nil {
+		t.Fatal("ReviewRequest.Staged = nil, want the staged diff of the hand-written file")
+	}
+	var stagedPaths []string
+	for _, e := range calls[0].Staged.Entries {
+		stagedPaths = append(stagedPaths, e.Path)
+	}
+	if len(stagedPaths) != 1 || stagedPaths[0] != "specs/2300-open-questions.md" {
+		t.Errorf("staged paths = %v, want only the hand-written spec", stagedPaths)
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0 — a generated file is not omitted", client.addCommentCount())
+	}
+}
+
+// A nested <dir>/.gitattributes marks files generated just like the root
+// file, and applies only under its own directory.
+func TestReviewPR_NestedGitAttributesGeneratedFileLeftOutOfReview(t *testing.T) {
+	client := newFakeReviewer()
+	huge := strings.Repeat("x", 5000)
+	client.diff = "diff --git a/gen/schema.go b/gen/schema.go\n" +
+		"--- a/gen/schema.go\n" +
+		"+++ b/gen/schema.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+" + huge + "\n" +
+		"diff --git a/pkg/code.go b/pkg/code.go\n" +
+		"--- a/pkg/code.go\n" +
+		"+++ b/pkg/code.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new code\n"
+	client.gitattrByPath = map[string][]byte{"gen/.gitattributes": []byte("* linguist-generated\n")}
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the code."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	cfg := Config{MaxDiffBytes: 1000}
+	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	calls := claude.callsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("claude called %d times, want 1", len(calls))
+	}
+	if len(calls[0].OmittedGeneratedPaths) != 1 || calls[0].OmittedGeneratedPaths[0] != "gen/schema.go" {
+		t.Errorf("OmittedGeneratedPaths = %v, want the nested generated file named as changed-but-not-shown", calls[0].OmittedGeneratedPaths)
+	}
+	if len(calls[0].OmittedTrimmedPaths) != 0 {
+		t.Errorf("OmittedTrimmedPaths = %v, want none — the generated file must not count toward max_diff_bytes", calls[0].OmittedTrimmedPaths)
+	}
+	saw := false
+	for _, c := range client.fileAtRefCallArgs() {
+		if c.path == "gen/.gitattributes" && c.ref == "basesha" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Errorf("FetchFileAtRef was never called for gen/.gitattributes at the base ref")
+	}
+}
+
+// A diff whose every file is marked generated has nothing to review.
+func TestReviewPR_AllFilesGenerated_Skipped(t *testing.T) {
+	client := newFakeReviewer()
+	client.diff = "diff --git a/data/corpus.jsonl b/data/corpus.jsonl\n" +
+		"--- a/data/corpus.jsonl\n" +
+		"+++ b/data/corpus.jsonl\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new\n"
+	client.gitattrData = []byte("data/*.jsonl -diff\n")
+	claude := &mockClaudeInvoker{}
+	clone, cloneCalls := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
+		t.Error("an all-generated diff must skip before cloning or invoking claude")
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// #2668 acceptance: repeated pushes over max_diff_bytes keep ONE notice
+// comment, updated in place for each new head.
+func TestReviewPR_RepeatedPushesUpdateOneDiffTooLargeNotice(t *testing.T) {
+	client := newFakeReviewer()
+	client.diff = hugeNoExclusionDiff()
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the code file only."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+	cfg := Config{MaxDiffBytes: 1000}
+
+	for _, sha := range []string{"1111111", "2222222", "3333333"} {
+		pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: sha}
+		outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+		if !outcome.Reviewed || outcome.Err != nil {
+			t.Fatalf("push %s: outcome = %+v, want Reviewed=true, Err=nil", sha, outcome)
+		}
+	}
+	if client.addCommentCount() != 1 {
+		t.Errorf("addCommentCount = %d, want 1 notice comment across 3 pushes", client.addCommentCount())
+	}
+	if len(client.updatedBodies) != 2 {
+		t.Errorf("updatedBodies = %d, want 2 in-place edits after the first post", len(client.updatedBodies))
+	}
+	notice := findDiffTooLargeNotice(client.comments, "pruefer-bot[bot]")
+	if notice == nil {
+		t.Fatal("no diff-too-large notice comment found")
+	}
+	if !strings.Contains(notice.Body, diffTooLargeMarker("3333333")) {
+		t.Errorf("notice body does not carry the latest head marker: %q", notice.Body)
+	}
+	if strings.Contains(notice.Body, diffTooLargeMarker("1111111")) {
+		t.Errorf("notice body still carries the first head marker: %q", notice.Body)
+	}
+}
+
+// The 406 too_large files-API fallback applies the repo's .gitattributes
+// generated-file rules to its changed-file list, naming the generated files to
+// the reviewer and reviewing only the rest.
+func TestReviewPR_DiffTooLarge_FallbackAppliesGitAttributes(t *testing.T) {
+	client := newFakeReviewer()
+	client.diffErr = fmt.Errorf("406 too_large: %w", gh.ErrDiffTooLarge)
+	client.filesResult = []string{"data/corpus.jsonl", "src/code.go"}
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed the code."}, nil
+	}}
+	clone, cloneCalls := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	if cloneCalls.Load() != 1 || claude.callCount() != 1 {
+		t.Fatalf("clone=%d claude=%d, want 1/1", cloneCalls.Load(), claude.callCount())
+	}
+	calls := claude.callsSnapshot()
+	if len(calls[0].OmittedGeneratedPaths) != 1 || calls[0].OmittedGeneratedPaths[0] != "data/corpus.jsonl" {
+		t.Errorf("OmittedGeneratedPaths = %v, want the fallback-generated file named", calls[0].OmittedGeneratedPaths)
+	}
+	prompt := buildReviewPrompt(calls[0])
+	if !strings.Contains(prompt, "data/corpus.jsonl (changed, marked generated by .gitattributes, not shown)") {
+		t.Errorf("prompt must name the fallback generated file as not shown, got:\n%s", prompt)
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// A fallback path list made entirely of generated files skips the PR instead of
+// reviewing generated code.
+func TestReviewPR_DiffTooLarge_FallbackAllGenerated_Skipped(t *testing.T) {
+	client := newFakeReviewer()
+	client.diffErr = fmt.Errorf("406 too_large: %w", gh.ErrDiffTooLarge)
+	client.filesResult = []string{"data/corpus.jsonl", "data/more.jsonl"}
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	claude := &mockClaudeInvoker{}
+	clone, cloneCalls := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
+		t.Error("an all-generated fallback must not clone or invoke claude")
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// The 406 too_large files-API fallback hits the same deterministic
+// nested-directory cap, and must also keep the outcome conclusive.
+func TestReviewPR_DiffTooLarge_FallbackGitAttributesDirCap_DoesNotDegradeOutcome(t *testing.T) {
+	client := newFakeReviewer()
+	client.diffErr = fmt.Errorf("406 too_large: %w", gh.ErrDiffTooLarge)
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	files := make([]string, 0, maxGitAttributesNestedDirs+1)
+	for i := 0; i <= maxGitAttributesNestedDirs; i++ {
+		files = append(files, fmt.Sprintf("data%03d/corpus.jsonl", i))
+	}
+	client.filesResult = files
+	claude := &mockClaudeInvoker{}
+	clone, _ := fakeClone(t, nil)
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if !outcome.Conclusive {
+		t.Error("outcome.Conclusive = false, want true: the fallback cap is deterministic and must be memoised")
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// Paths already dropped by excluded_paths do not pay for nested
+// .gitattributes reads for their directories.
+func TestReviewPR_GitAttributesSkipsExcludedPathDirs(t *testing.T) {
+	client := newFakeReviewer()
+	client.diff = "diff --git a/vendor/lib.go b/vendor/lib.go\n" +
+		"--- a/vendor/lib.go\n" +
+		"+++ b/vendor/lib.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new vendor\n" +
+		"diff --git a/src/code.go b/src/code.go\n" +
+		"--- a/src/code.go\n" +
+		"+++ b/src/code.go\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-old\n" +
+		"+new code\n"
+	client.gitattrData = []byte("*.go diff\n")
+	client.gitattrByPath = map[string][]byte{"vendor/.gitattributes": []byte("* linguist-generated\n")}
+	claude := &mockClaudeInvoker{fn: func(req ReviewRequest) (ReviewResult, error) {
+		return ReviewResult{Text: "Reviewed."}, nil
+	}}
+	clone, _ := fakeClone(t, nil)
+
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	cfg := Config{ExcludedPaths: []string{"vendor/**"}}
+	outcome := ReviewPR(context.Background(), client, claude, clone, cfg, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Reviewed || outcome.Err != nil {
+		t.Fatalf("outcome = %+v, want Reviewed=true, Err=nil", outcome)
+	}
+	for _, c := range client.fileAtRefCallArgs() {
+		if c.path == "vendor/.gitattributes" {
+			t.Errorf("FetchFileAtRef was called for excluded path's attributes: %+v", c)
 		}
 	}
 }

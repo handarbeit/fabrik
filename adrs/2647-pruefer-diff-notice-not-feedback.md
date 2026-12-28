@@ -6,9 +6,9 @@ Accepted. Extends ADR 2552 (bot conversation comments are feedback only when the
 
 ## Context
 
-When a PR's diff exceeds Pruefer's `max_diff_bytes`, or GitHub refuses to render it, Pruefer posts one informational conversation comment per head commit (`pruefer/notice.go`). Both notice kinds (diff unavailable, diff too large after fetch) end with the same marker, `<!-- pruefer:diff-too-large:<head sha> -->`, as the last line; there is no separate diff-unavailable marker.
+When a PR's diff exceeds Pruefer's `max_diff_bytes`, or GitHub refuses to render it, Pruefer posts one informational conversation comment for the PR and updates it in place whenever a new head commit also needs a notice; a head that no longer needs one leaves the earlier notice unchanged, keyed to the head it describes (`pruefer/notice.go`; #2668). Both notice kinds (diff unavailable, diff too large after fetch) end with the same marker, `<!-- pruefer:diff-too-large:<head sha> -->`, as the last line; there is no separate diff-unavailable marker.
 
-Pruefer is normally declared in `expected_reviewers`, so since ADR 2552 its conversation comments are feedback. Each notice therefore started a comment-review pass that found nothing to do and held the feedback gate until then. On a PR that stays over the limit every push produced another one. ADR 2489 covers a clean *review* from an expected reviewer, not this conversation comment.
+Pruefer is normally declared in `expected_reviewers`, so since ADR 2552 its conversation comments are feedback. Each notice therefore started a comment-review pass that found nothing to do and held the feedback gate until then. Before #2668, on a PR that stays over the limit every push produced another one. ADR 2489 covers a clean *review* from an expected reviewer, not this conversation comment.
 
 ## Decisions
 

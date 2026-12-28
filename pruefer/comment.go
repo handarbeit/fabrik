@@ -21,6 +21,10 @@ type GitHubCommenter interface {
 	// database ID. Used by notice.go to post the diff-unavailable notice
 	// (R4) when a 406 too_large diff and its files-API fallback both fail.
 	AddComment(owner, repo string, issueNumber int, body string) (int, error)
+	// UpdateComment replaces the body of an existing issue comment. Used by
+	// notice.go to keep one diff-too-large notice current on the PR instead
+	// of posting a new comment on every push (#2668).
+	UpdateComment(owner, repo string, commentDatabaseID int, body string) error
 }
 
 // isReviewCommand reports whether body contains the /pruefer review
