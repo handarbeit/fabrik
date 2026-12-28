@@ -9,15 +9,17 @@ import (
 )
 
 // diffTooLargeMarker returns the idempotency marker embedded in a "diff too
-// large to review" PR notice, keyed to headSHA so a later push (new head)
-// gets its own notice rather than being silently suppressed by a stale one.
+// large to review" PR notice, naming the head SHA the notice was written for.
+// A later push (new head) edits the existing notice in place with the new
+// marker instead of posting another comment (#2668).
 //
 // Shared verbatim by both notice bodies in this file — the diff-unavailable
 // case (#1427, GitHub's 406 too_large) and the diff-obtained-but-oversized
 // case (#1462, buildDiffTooLargeAfterFetchNoticeBody below) — so
 // alreadyNoticedTooLarge treats either as already having notified a human
-// about this head SHA: at most one notice ever exists per head SHA across
-// both paths (R5, adrs/1462-pruefer-per-file-diff-exclusion-and-trim.md).
+// about this head SHA: a PR keeps at most one notice, updated in place for
+// later pushes across both paths (R5,
+// adrs/1462-pruefer-per-file-diff-exclusion-and-trim.md).
 // #1427 originally duplicated this marker format from #1274's then-unmerged
 // branch rather than importing it, anticipating exactly this reconciliation;
 // #1462 is that reconciliation landing in the same file.
