@@ -1,6 +1,9 @@
 package pruefer
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestParseGitAttributes_GeneratedAndDiffRules(t *testing.T) {
 	data := []byte(`# generated corpora
@@ -137,4 +140,74 @@ func TestGitAttributesDirsForPaths_RootFirstAndDeeper(t *testing.T) {
 		t.Errorf("deepest dir = %q, want a/b last so its rules win", last)
 	}
 	_ = want
+}
+
+func TestScopedGitAttributesPatternEscapesDirMetacharacters(t *testing.T) {
+	cases := []struct {
+		dir, pattern, path string
+		want               bool
+	}{
+		{"app/[id]", "*", "app/[id]/x.ts", true},
+		{"app/[id]", "*", "app/i/x.ts", false},
+		{"app/[id]", "*", "app/d/x.ts", false},
+		{"app/[id]", "*", "app/[id]/sub/x.ts", true},
+		{"app/[id]", "sub/*.ts", "app/[id]/sub/a.ts", true},
+		{"app/[id]", "sub/*.ts", "app/[id]/other/a.ts", false},
+		{"app/what?", "/top.txt", "app/what?/top.txt", true},
+		{"app/what?", "/top.txt", "app/whatx/top.txt", false},
+	}
+	for _, c := range cases {
+		rules := parseGitAttributes([]byte(c.pattern + " linguist-generated\n"))
+		if len(rules) != 1 {
+			t.Fatalf("parseGitAttributes(%q) returned %d rules, want 1", c.pattern, len(rules))
+		}
+		rules[0].pattern = scopedGitAttributesPattern(c.dir, rules[0].pattern)
+		if got := excludedByGitAttributes(rules, c.path); got != c.want {
+			t.Errorf("dir=%q pattern=%q path=%q: excluded = %v, want %v", c.dir, c.pattern, c.path, got, c.want)
+		}
+	}
+}
+
+func TestGitAttributesPathsForRulesDropsExcludedPaths(t *testing.T) {
+	paths := []string{"vendor/a.go", "src/code.go", "vendor/sub/b.ts"}
+	got := gitAttributesPathsForRules(paths, []string{"vendor/**"})
+	if len(got) != 1 || got[0] != "src/code.go" {
+		t.Fatalf("gitAttributesPathsForRules = %v, want [src/code.go]", got)
+	}
+	if got := gitAttributesPathsForRules(paths, nil); len(got) != 3 {
+		t.Fatalf("gitAttributesPathsForRules with no exclusions returned %v, want all 3 paths", got)
+	}
+}
+
+func TestFetchGitAttributesRulesStopsAtFirstNonNotFoundError(t *testing.T) {
+	client := newFakeReviewer()
+	client.gitattrErrByPath = map[string]error{"a/.gitattributes": fmt.Errorf("rate limited")}
+	_, err := fetchGitAttributesRules(client, "owner", "repo", "basesha", []string{"a/x.go", "b/y.go"})
+	if err == nil {
+		t.Fatal("fetchGitAttributesRules error = nil, want the rate-limit error")
+	}
+	calls := client.fileAtRefCallArgs()
+	if len(calls) != 2 {
+		t.Fatalf("FetchFileAtRef calls = %d (%v), want 2 (root + a/.gitattributes; stop before b)", len(calls), calls)
+	}
+	for _, c := range calls {
+		if c.path == "b/.gitattributes" {
+			t.Errorf("kept fetching after the first non-404 error: %+v", c)
+		}
+	}
+}
+
+func TestFetchGitAttributesRulesCapsNestedDirReads(t *testing.T) {
+	client := newFakeReviewer()
+	paths := make([]string, maxGitAttributesNestedDirs+10)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("dir%03d/file.go", i)
+	}
+	_, err := fetchGitAttributesRules(client, "owner", "repo", "basesha", paths)
+	if err == nil {
+		t.Fatal("fetchGitAttributesRules error = nil, want the cap error")
+	}
+	if got := len(client.fileAtRefCallArgs()); got != 1+maxGitAttributesNestedDirs {
+		t.Fatalf("FetchFileAtRef calls = %d, want root + %d nested dirs", got, maxGitAttributesNestedDirs)
+	}
 }

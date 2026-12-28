@@ -2,6 +2,7 @@ package pruefer
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -160,12 +161,49 @@ func scopedGitAttributesPattern(dir, pattern string) string {
 	if dir == "" {
 		return pattern
 	}
+	escaped := escapeGitAttributesDir(dir)
 	anchored := strings.HasPrefix(pattern, "/")
 	p := strings.TrimPrefix(pattern, "/")
 	if anchored || strings.Contains(p, "/") {
-		return dir + "/" + p
+		return escaped + "/" + p
 	}
-	return dir + "/**/" + p
+	return escaped + "/**/" + p
+}
+
+// escapeGitAttributesDir escapes glob metacharacters in each segment of dir so
+// a directory name such as app/[id] is matched literally when its
+// .gitattributes patterns are scoped to the repo root. pathglob.Match passes
+// each segment to filepath.Match, where [ starts a character class.
+func escapeGitAttributesDir(dir string) string {
+	parts := strings.Split(dir, "/")
+	for i, part := range parts {
+		var b strings.Builder
+		for _, r := range part {
+			switch r {
+			case '\\', '*', '?', '[':
+				b.WriteByte('\\')
+			}
+			b.WriteRune(r)
+		}
+		parts[i] = b.String()
+	}
+	return strings.Join(parts, "/")
+}
+
+// gitAttributesPathsForRules drops paths that excluded_patterns already remove
+// so fetchGitAttributesRules does not pay for directories whose files are
+// never reviewed.
+func gitAttributesPathsForRules(paths, excludedPatterns []string) []string {
+	if len(excludedPatterns) == 0 {
+		return paths
+	}
+	kept := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if !pathglob.MatchAny(p, excludedPatterns) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }
 
 // gitAttributesDirsForPaths returns the directories whose .gitattributes files
@@ -208,30 +246,58 @@ func pathDir(p string) string {
 	return p[:i]
 }
 
+// maxGitAttributesNestedDirs caps the nested <dir>/.gitattributes reads a
+// single review makes. Most directories have no attributes file, and a PR
+// touching hundreds of nested directories must not spend hundreds of
+// sequential API calls before the review starts. Reaching the cap degrades the
+// outcome instead of silently ignoring deeper attributes.
+const maxGitAttributesNestedDirs = 64
+
 // fetchGitAttributesRules reads owner/repo's .gitattributes files at ref — the
-// root file plus the nested <dir>/.gitattributes of every directory that
-// contains a changed path — and parses their generated-file rules, deeper
-// files overriding shallower ones. An absent file is not an error and yields
-// no rules. On a read error the rules read so far are returned together with
-// the error so the caller can degrade and still honour what it could read.
+// root file plus the nested <dir>/.gitattributes of directories that contain
+// a changed path — and parses their generated-file rules, deeper files
+// overriding shallower ones. An absent file is not an error and yields no
+// rules. It stops at the first non-not-found read error and returns the rules
+// read so far with that error, and returns the same way when more than
+// maxGitAttributesNestedDirs directories would need a read, so the caller can
+// degrade and still honour what it could read.
 func fetchGitAttributesRules(client GitHubReviewer, owner, repo, ref string, paths []string) ([]gitAttributesRule, error) {
 	var rules []gitAttributesRule
-	var firstErr error
+	nested := 0
 	for _, dir := range gitAttributesDirsForPaths(paths) {
+		if dir != "" {
+			if nested >= maxGitAttributesNestedDirs {
+				return rules, fmt.Errorf("nested .gitattributes reads capped at %d directories", maxGitAttributesNestedDirs)
+			}
+			nested++
+		}
 		data, err := client.FetchFileAtRef(owner, repo, gitAttributesPathForDir(dir), ref)
 		if err != nil {
 			if errors.Is(err, gh.ErrNotFound) {
 				continue
 			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
+			return rules, err
 		}
 		for _, r := range parseGitAttributes(data) {
 			r.pattern = scopedGitAttributesPattern(dir, r.pattern)
 			rules = append(rules, r)
 		}
 	}
-	return rules, firstErr
+	return rules, nil
+}
+
+// filterGitAttributesGeneratedPaths splits a changed-path list into the paths
+// to review and the paths the repo's .gitattributes marks generated.
+func filterGitAttributesGeneratedPaths(paths []string, rules []gitAttributesRule) (kept, dropped []string) {
+	if len(rules) == 0 {
+		return paths, nil
+	}
+	for _, p := range paths {
+		if excludedByGitAttributes(rules, p) {
+			dropped = append(dropped, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	return kept, dropped
 }
