@@ -249,25 +249,33 @@ func pathDir(p string) string {
 // maxGitAttributesNestedDirs caps the nested <dir>/.gitattributes reads a
 // single review makes. Most directories have no attributes file, and a PR
 // touching hundreds of nested directories must not spend hundreds of
-// sequential API calls before the review starts. Reaching the cap degrades the
-// outcome instead of silently ignoring deeper attributes.
+// sequential API calls before the review starts. The cap is a deterministic
+// limit: the same base commit reaches it on every evaluation, so callers log it
+// without marking the outcome degraded, and the outcome is memoised instead of
+// repeating the same reads on every poll.
 const maxGitAttributesNestedDirs = 64
+
+// errGitAttributesDirCap marks the deterministic cap on nested
+// <dir>/.gitattributes reads. It is not a transient read failure: hitting it
+// yields the same rules for the same base commit every time.
+var errGitAttributesDirCap = errors.New("nested .gitattributes reads capped")
 
 // fetchGitAttributesRules reads owner/repo's .gitattributes files at ref — the
 // root file plus the nested <dir>/.gitattributes of directories that contain
 // a changed path — and parses their generated-file rules, deeper files
 // overriding shallower ones. An absent file is not an error and yields no
 // rules. It stops at the first non-not-found read error and returns the rules
-// read so far with that error, and returns the same way when more than
-// maxGitAttributesNestedDirs directories would need a read, so the caller can
-// degrade and still honour what it could read.
+// read so far with that error. When more than maxGitAttributesNestedDirs
+// directories would need a read it returns the rules read so far with an error
+// wrapping errGitAttributesDirCap, so the caller still honours what it could
+// read without treating this deterministic limit as a degraded read.
 func fetchGitAttributesRules(client GitHubReviewer, owner, repo, ref string, paths []string) ([]gitAttributesRule, error) {
 	var rules []gitAttributesRule
 	nested := 0
 	for _, dir := range gitAttributesDirsForPaths(paths) {
 		if dir != "" {
 			if nested >= maxGitAttributesNestedDirs {
-				return rules, fmt.Errorf("nested .gitattributes reads capped at %d directories", maxGitAttributesNestedDirs)
+				return rules, fmt.Errorf("%w at %d directories", errGitAttributesDirCap, maxGitAttributesNestedDirs)
 			}
 			nested++
 		}

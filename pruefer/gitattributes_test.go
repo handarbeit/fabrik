@@ -1,6 +1,7 @@
 package pruefer
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 )
@@ -206,6 +207,9 @@ func TestFetchGitAttributesRulesCapsNestedDirReads(t *testing.T) {
 	_, err := fetchGitAttributesRules(client, "owner", "repo", "basesha", paths)
 	if err == nil {
 		t.Fatal("fetchGitAttributesRules error = nil, want the cap error")
+	}
+	if !errors.Is(err, errGitAttributesDirCap) {
+		t.Fatalf("fetchGitAttributesRules error = %v, want one wrapping errGitAttributesDirCap", err)
 	}
 	if got := len(client.fileAtRefCallArgs()); got != 1+maxGitAttributesNestedDirs {
 		t.Fatalf("FetchFileAtRef calls = %d, want root + %d nested dirs", got, maxGitAttributesNestedDirs)

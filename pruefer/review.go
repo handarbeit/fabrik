@@ -335,7 +335,13 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 		fallbackAttrs, fallbackAttrErr := fetchGitAttributesRules(client, owner, repo, baseRead, gitAttributesPathsForRules(changedPaths, cfg.ExcludedPaths))
 		if fallbackAttrErr != nil {
 			logf(pr.Number, "warn", "reading .gitattributes at %s of %s/%s#%d: %v — continuing with the generated-file attributes that could be read\n", baseRead, owner, repo, pr.Number, fallbackAttrErr)
-			degraded = true
+			// The nested-directory cap is deterministic: it hits on every
+			// evaluation of the same base commit, so it must not mark the
+			// outcome degraded (which would skip memoisation and repeat the
+			// same reads on every poll). Only a transient read failure does.
+			if !errors.Is(fallbackAttrErr, errGitAttributesDirCap) {
+				degraded = true
+			}
 		}
 		if len(fallbackAttrs) > 0 {
 			var generatedPaths []string
@@ -416,7 +422,13 @@ func ReviewPR(ctx context.Context, client GitHubReviewer, claude ClaudeInvoker, 
 		gitattrRules, gitattrErr := fetchGitAttributesRules(client, owner, repo, baseRead, gitAttributesPathsForRules(pathsOf(blocks), cfg.ExcludedPaths))
 		if gitattrErr != nil {
 			logf(pr.Number, "warn", "reading .gitattributes at %s of %s/%s#%d: %v — continuing with the generated-file attributes that could be read\n", baseRead, owner, repo, pr.Number, gitattrErr)
-			degraded = true
+			// The nested-directory cap is deterministic: it hits on every
+			// evaluation of the same base commit, so it must not mark the
+			// outcome degraded (which would skip memoisation and repeat the
+			// same reads on every poll). Only a transient read failure does.
+			if !errors.Is(gitattrErr, errGitAttributesDirCap) {
+				degraded = true
+			}
 		}
 
 		// #2668: generated files (linguist-generated / -diff in .gitattributes)

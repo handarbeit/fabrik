@@ -1950,6 +1950,34 @@ func TestReviewPR_OmittedPaths_DisclosedInPromptAndNotice(t *testing.T) {
 	}
 }
 
+// The nested-directory cap on .gitattributes reads is a deterministic limit,
+// not a transient failure: hitting it must not mark the outcome degraded.
+// Otherwise the memo forgets the result and every poll repeats the diff fetch
+// and the same 64 contents reads for as long as the head stays open.
+func TestReviewPR_GitAttributesDirCap_DoesNotDegradeOutcome(t *testing.T) {
+	client := newFakeReviewer()
+	client.gitattrData = []byte("*.pb.go linguist-generated\n")
+	var diff strings.Builder
+	for i := 0; i <= maxGitAttributesNestedDirs; i++ {
+		p := fmt.Sprintf("dir%03d/api.pb.go", i)
+		diff.WriteString("diff --git a/" + p + " b/" + p + "\n--- a/" + p + "\n+++ b/" + p + "\n@@ -1,1 +1,1 @@\n-old\n+new\n")
+	}
+	client.diff = diff.String()
+	claude := &mockClaudeInvoker{}
+	clone, cloneCalls := fakeClone(t, nil)
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if !outcome.Conclusive {
+		t.Error("outcome.Conclusive = false, want true: the nested-directory cap is deterministic and must be memoised")
+	}
+	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
+		t.Fatalf("clone=%d claude=%d, want 0/0 for an all-generated skip", cloneCalls.Load(), claude.callCount())
+	}
+}
+
 func TestReviewPR_GitAttributesReadError_DegradesOutcome(t *testing.T) {
 	client := newFakeReviewer()
 	client.gitattrErr = fmt.Errorf("rate limited")
@@ -2389,6 +2417,32 @@ func TestReviewPR_DiffTooLarge_FallbackAllGenerated_Skipped(t *testing.T) {
 	}
 	if cloneCalls.Load() != 0 || claude.callCount() != 0 {
 		t.Error("an all-generated fallback must not clone or invoke claude")
+	}
+	if client.addCommentCount() != 0 {
+		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
+	}
+}
+
+// The 406 too_large files-API fallback hits the same deterministic
+// nested-directory cap, and must also keep the outcome conclusive.
+func TestReviewPR_DiffTooLarge_FallbackGitAttributesDirCap_DoesNotDegradeOutcome(t *testing.T) {
+	client := newFakeReviewer()
+	client.diffErr = fmt.Errorf("406 too_large: %w", gh.ErrDiffTooLarge)
+	client.gitattrData = []byte("*.jsonl linguist-generated\n")
+	files := make([]string, 0, maxGitAttributesNestedDirs+1)
+	for i := 0; i <= maxGitAttributesNestedDirs; i++ {
+		files = append(files, fmt.Sprintf("data%03d/corpus.jsonl", i))
+	}
+	client.filesResult = files
+	claude := &mockClaudeInvoker{}
+	clone, _ := fakeClone(t, nil)
+	pr := gh.PRDetails{Number: 1, Author: "alice", HeadSHA: "1111111"}
+	outcome := ReviewPR(context.Background(), client, claude, clone, Config{}, "pruefer-bot[bot]", "owner", "repo", pr, nil)
+	if !outcome.Skipped || outcome.Reason != SkipExcludedPath {
+		t.Fatalf("outcome = %+v, want Skipped with SkipExcludedPath", outcome)
+	}
+	if !outcome.Conclusive {
+		t.Error("outcome.Conclusive = false, want true: the fallback cap is deterministic and must be memoised")
 	}
 	if client.addCommentCount() != 0 {
 		t.Errorf("notices posted = %d, want 0", client.addCommentCount())
